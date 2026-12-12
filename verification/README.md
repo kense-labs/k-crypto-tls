@@ -1,19 +1,19 @@
 # 有限域契约验证
 
-- 实现提交 `0ed1240e11aa6e5835e41cedd9aa0e2cd01d73ed`，工具 `k v0.4.1-65-gaa152f5 (runtime ad0b647c1a57)`
-- [端到端程序](../tests/e2e.k) 通过。验证范围为实验性 TLS 1.3 客户端。支持实时 X25519、Ed25519 直接签发的单 DNS SAN 证书、P-256/SHA-256 服务端证书链与多 SAN、CertificateVerify、双方 Finished、ChaCha20-Poly1305 双向记录和发送关闭通知。保留离线接收接口。仅支持空会话 ID、单条 ServerHello、空扩展或 SNI 回执，支持服务器请求单张 Ed25519 或 P-256 客户端证书并核对签名密钥，未支持完整 PKIX、票据或密钥更新。未证明侧信道安全、任意输入正确性或网络活性。禁止用于生产。
-- [独立判据及枚举](model.k) 生成 486 个观察值，期望为真的有 203 个，为假的有 283 个。
-- 输入边界为保留离线握手 16 项和 RFC 7748 密钥交换 72 项。增加两种扩展顺序的 ServerHello 原文及逐字节翻转最低位 182 项，另有接收序号、密钥、密文及标签变化的 16 项组合，检查失败时输出与会话状态。保留以上 286 项，新增 64 项 CertificateRequest 输入、8 项 RFC 8032 签名及错误密钥和缓冲区检查，保留前 358 项，新增 64 组服务端证书列表的中间证书、根证书、扩展、尾部、签名算法及名称组合，保留以上 422 项，增加 32 项签名方案协商和 32 项 P-256 客户端证明检查，覆盖私有标量、曲线标识、公钥、长度及证书截断组合，失败保留转录和发送缓冲区，共 486 项。实时网络互通单独实测，不在 TLC 枚举内。
-- 契约文件 SHA-256 为 `c33706742268bc68a1112808ae6708eae0efac5981daadd043f781c07d295da4`。
+- 实现提交 `d679c9a6c112718619cad87017331cac158e2e55`，工具 `k v0.4.1-65-gaa152f5 (runtime ad0b647c1a57)`
+- [端到端程序](../tests/e2e.k) 通过。验证范围为实验性 TLS 1.3 客户端。支持实时 X25519、Ed25519 直接签发的单 DNS SAN 证书、P-256/SHA-256 服务端证书链与多 SAN、CertificateVerify、双方 Finished、ChaCha20-Poly1305 双向记录和发送关闭通知。保留离线接收接口。仅支持空会话 ID、单条 ServerHello、空扩展、SNI 回执及专用接口的 h2 ALPN，支持服务器请求单张 Ed25519 或 P-256 客户端证书并核对签名密钥，未支持完整 PKIX、票据或密钥更新。未证明侧信道安全、任意输入正确性或网络活性。禁止用于生产。
+- [独立判据及枚举](model.k) 生成 928 个观察值，期望为真的有 208 个，为假的有 720 个。
+- 输入边界为保留离线握手 16 项和 RFC 7748 密钥交换 72 项。增加两种扩展顺序的 ServerHello 原文及逐字节翻转最低位 182 项，另有接收序号、密钥、密文及标签变化的 16 项组合，检查失败时输出与会话状态。保留以上 286 项，新增 64 项 CertificateRequest 输入、8 项 RFC 8032 签名及错误密钥和缓冲区检查，保留前 358 项，新增 64 组服务端证书列表的中间证书、根证书、扩展、尾部、签名算法及名称组合，保留以上 422 项，增加 32 项签名方案协商和 32 项 P-256 客户端证明检查，覆盖私有标量、曲线标识、公钥、长度及证书截断组合，失败保留转录和发送缓冲区，共 486 项。实时网络互通单独实测，不在 TLC 枚举内。 保留 486 项，增加 442 项 EncryptedExtensions 判定。两种模式、七种报文、全部前缀及逐字节最低位翻转，检查输入不变。
+- 契约文件 SHA-256 为 `ba54c0536fd614f13d3cba321fde0a762cdf9096b8540174e0fdaa71d5b6e1f0`。
 
 ## 结果
 
 ```text
-states: 971 generated, 486 distinct, 0 left on queue, depth 2
-actions (times enabled): Done=485 Evaluate=485
+states: 1855 generated, 928 distinct, 0 left on queue, depth 2
+actions (times enabled): Done=927 Evaluate=927
 VERDICT: PASS
-states: 973 generated, 487 distinct, 0 left on queue, depth 2
-actions (times enabled): Done=486 Evaluate=486
+states: 1857 generated, 929 distinct, 0 left on queue, depth 2
+actions (times enabled): Done=928 Evaluate=928
 VERDICT: PASS
 ```
 
@@ -21,7 +21,7 @@ TLC 穷举前 N−1 和全部 N 个观察值。每个编号由 K 测试程序的
 
 ## 反例
 
-在临时副本把 `    put16(msg, scheme);` 改为 `    put16(msg, 0x0807);` 后，第 454 号观察值出现反例。预期 1，实际 1，后置条件 0。模型中反转 Observed 判断也触发 ContractHolds 违规。原始源码未被更改。
+在临时副本把 `return selected == require_h2;` 改为 `return selected || !require_h2;` 后，第 554 号观察值出现反例。预期 0，实际 1，后置条件 1。模型中反转 Observed 判断也触发 ContractHolds 违规。原始源码未被更改。
 
 ## 复核
 
