@@ -76,4 +76,31 @@ fn main() {
         let post = if i == 0 { rx.live && rx.seq == 1 && dest[..] == "prefixrequest" } else { !rx.live && rx.seq == 0 && dest[..] == "prefix" };
         law(270 + i, i == 0, ok, post && tx.seq == 1);
     }
+    // Vary request context, signature scheme, extension framing, inner length and message type.
+    for i in 64 {
+        var request: u8[15] = [13, 0, 0, 11, 0, 0, 8, 0, 13, 0, 4, 0, 2, 8, 7];
+        if (i & 1) != 0 { request[14] = 4; }
+        if (i & 2) != 0 { request[4] = 1; }
+        if (i & 4) != 0 { request[10] = 5; }
+        if (i & 8) != 0 { request[12] = 0; }
+        if (i & 16) != 0 { request[0] = 11; }
+        if (i & 32) != 0 { request[8] = 50; }
+        let original = request;
+        let accepted = crypto_tls::requests_ed25519(request);
+        law(286 + i, i == 0, accepted, request[..] == original[..]);
+    }
+    let seed:     u8[32] = [157, 97, 177, 157, 239, 253, 90, 96, 186, 132, 74, 244, 146, 236, 44, 196, 68, 73, 197, 105, 123, 50, 105, 25, 112, 59, 172, 3, 28, 174, 127, 96];
+    let pk:       u8[32] = [215, 90, 152, 1, 130, 177, 10, 183, 213, 75, 254, 211, 201, 100, 7, 58, 14, 225, 114, 243, 218, 166, 35, 37, 175, 2, 26, 104, 247, 7, 81, 26];
+    let expected: u8[64] = [229, 86, 67, 0, 195, 96, 172, 114, 144, 134, 226, 204, 128, 110, 130, 138, 132, 135, 127, 30, 184, 229, 217, 116, 216, 115, 224, 101, 34, 73, 1, 85, 95, 184, 130, 21, 144, 163, 59, 172, 198, 30, 57, 112, 28, 249, 180, 107, 210, 91, 245, 240, 89, 91, 190, 36, 101, 81, 65, 67, 142, 122, 16, 11];
+    for i in 8 {
+        var secret_key = seed;
+        var public_key = pk;
+        if (i & 1) != 0 { secret_key[0] ^= 1; }
+        if (i & 2) != 0 { public_key[31] ^= 1; }
+        let blank: u8[64] = [42; 64];
+        var signature = blank;
+        let size = if i < 4 { 64 } else { 63 };
+        let signed = crypto_tls::sign_ed25519(secret_key, public_key, "", signature[..size]);
+        law(350 + i, i == 0, signed, if i == 0 { signature[..] == expected[..] } else { signature[..] == blank[..] });
+    }
 }

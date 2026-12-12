@@ -425,15 +425,20 @@ fn connect(c: Session&, hello: const u8[:], shared: const u8[:], record: const u
     if !decrypt(tmp, record, 22, plain) { return false; }
     var tx = Session { .. };
     var reply: u8[>..] = [];
-    return authenticate(c, tx, reply, hello, hand, hs, plain, host, trust, now);
+    return authenticate(c, tx, reply, hello, hand, hs, plain, host, trust, now, "", "");
 }
-fn authenticate(c: Session&, tx: Session&, reply: u8[>..]&, hello: const u8[:], hand: const u8[:], hs: const u8[:], s: const u8[:], host: const u8[:], trust: const u8[:], now: i64) -> bool {
+fn authenticate(c: Session&, tx: Session&, reply: u8[>..]&, hello: const u8[:], hand: const u8[:], hs: const u8[:], s: const u8[:], host: const u8[:], trust: const u8[:], now: i64, leaf: const u8[:], seed: const u8[:]) -> bool {
     let zeros: u8[32] = [0; 32];
     let empty = sha256("");
     // Empty EncryptedExtensions or an empty server_name acknowledgement.
-    let cert = 4 + big(s, 1, 3);
+    var cert = 4 + big(s, 1, 3);
     if s.len < cert + 14 || s[0] != 8 || big(s, 4, 2) != cert - 6 { return false; }
     if cert != 6 && (cert != 10 || big(s, 6, 4) != 0) { return false; }
+    if leaf.len != 0 {
+        let end = cert + 4 + big(s, cert + 1, 3);
+        if end + 14 > s.len || !requests_ed25519(s[cert..end]) { return false; }
+        cert = end;
+    }
     if s[cert] != 11 || s[cert + 4] != 0 { return false; }
     let len = big(s, cert + 8, 3);
     let cv = cert + 13 + len;
@@ -452,9 +457,11 @@ fn authenticate(c: Session&, tx: Session&, reply: u8[>..]&, hello: const u8[:], 
     let hh = sha256(hello);
     let client_hs = derive(hand, "c hs traffic", hh, 32);
     let client_key = derive(client_hs, "finished", "", 32);
-    let tag = auth(client_key, full);
-    let header: u8[4] = [20, 0, 0, 32];
     var finished: u8[>..] = [];
+    if leaf.len != 0 && !client_proof(leaf, seed, transcript, finished) { return false; }
+    let client_hash = sha256(transcript);
+    let tag = auth(client_key, client_hash);
+    let header: u8[4] = [20, 0, 0, 32];
     finished.append(header);
     finished.append(tag);
     var pending = Session { .. };
@@ -604,6 +611,13 @@ fn reset(channel: Channel&) {
     close(channel.tx);
 }
 fn handshake(fd: i64, host: const u8[:], trust: const u8[:], now: i64, channel: Channel&) -> bool {
+    return negotiate(fd, host, trust, now, "", "", channel);
+}
+fn mutual(fd: i64, host: const u8[:], trust: const u8[:], now: i64, leaf: const u8[:], seed: const u8[:], channel: Channel&) -> bool {
+    if leaf.len == 0 || leaf.len > 16000 || seed.len != 32 { reset(channel); return false; }
+    return negotiate(fd, host, trust, now, leaf, seed, channel);
+}
+fn negotiate(fd: i64, host: const u8[:], trust: const u8[:], now: i64, leaf: const u8[:], seed: const u8[:], channel: Channel&) -> bool {
     reset(channel);
     var entropy: u8[64] = [0; 64];
     if fd <= 0 || trust.len != 32 || !random_bytes(entropy[..]) { return false; }
@@ -634,21 +648,22 @@ fn handshake(fd: i64, host: const u8[:], trust: const u8[:], now: i64, channel: 
     var plain: u8[>..] = [];
     var offset = 0;
     var count = 0;
-    let types: u8[4] = [8, 11, 15, 20];
+    let types: u8[5] = [8, 13, 11, 15, 20];
     for step in 32 {
         if !receive_record(fd, packet) { return false; }
         if step == 0 && packet.len == 6 && packet[0] == 20 && packet[5] == 1 { continue; }
         let before = plain.len;
         if !decrypt(tmp, packet, 22, plain) || plain.len == before || plain.len > 65536 { return false; }
         while offset + 4 <= plain.len {
+            if count == 1 && leaf.len == 0 { count += 1; }
             if plain[offset] != types[count] { return false; }
             let end = offset + 4 + big(plain, offset + 1, 3);
             if end > plain.len { break; }
             offset = end;
             count += 1;
-            if count == 4 {
+            if count == 5 {
                 var reply: u8[>..] = [];
-                if end != plain.len || !authenticate(channel.rx, channel.tx, reply, hello, hand, hs, plain, host, trust, now) { return false; }
+                if end != plain.len || !authenticate(channel.rx, channel.tx, reply, hello, hand, hs, plain, host, trust, now, leaf, seed) { return false; }
                 if !write_all(fd, reply) { reset(channel); return false; }
                 return true;
             }
@@ -672,4 +687,158 @@ fn shutdown(fd: i64, channel: Channel&) -> bool {
     let ok = protect(channel.tx, 21, alert, packet) && write_all(fd, packet);
     reset(channel);
     return ok;
+}
+
+// Fixed iteration count for private scalars. No constant-time guarantee from the compiler.
+fn public_point(scalar: const u8[:]) -> u8[32] {
+    let base, valid = unpack(BASE);
+    assert(valid);
+    var p = identity();
+    for j in 256 {
+        let bit = 255 - j;
+        p = add_point(p, p);
+        var q = add_point(p, base);
+        let take = ((scalar[bit / 8] as i64) >> (bit % 8)) & 1;
+        swap_field(p.x, q.x, take);
+        swap_field(p.y, q.y, take);
+        swap_field(p.z, q.z, take);
+        swap_field(p.t, q.t, take);
+    }
+    var exp: u8[32] = [255; 32];
+    exp[0] = 235;
+    exp[31] = 127;
+    let inv = power(p.z, exp);
+    let x = mul(p.x, inv);
+    let y = mul(p.y, inv);
+    var encoded: u8[32] = [0; 32];
+    for i in 255 { encoded[i / 8] |= (((y.a[i / 15] >> (i % 15)) & 1) << (i % 8)) as! u8; }
+    encoded[31] |= ((x.a[0] & 1) << 7) as! u8;
+    return encoded;
+}
+// Little-endian reduction modulo the Ed25519 subgroup order.
+fn scalar_mod(bytes: const u8[:]) -> u8[32] {
+    var r: u8[32] = [0; 32];
+    for j in bytes.len * 8 {
+        let k = bytes.len * 8 - 1 - j;
+        var carry = ((bytes[k / 8] as i64) >> (k % 8)) & 1;
+        var diff:   u8[32] = [0; 32];
+        var borrow: i64    = 0;
+        for i in 32 {
+            let v = 2 * (r[i] as i64) + carry;
+            r[i] = v as! u8;
+            carry = v >> 8;
+            let d = 256 + (r[i] as i64) - ORDER[i] - borrow;
+            diff[i] = d as! u8;
+            borrow = 1 - (d >> 8);
+        }
+        let mask = (255 * borrow) as! u8;
+        for i in 32 { r[i] = (r[i] & mask) | (diff[i] & ~mask); }
+    }
+    return r;
+}
+fn sign_ed25519(seed: const u8[:], key: const u8[:], message: const u8[:], signature: u8[:]) -> bool {
+    if seed.len != 32 || key.len != 32 || signature.len != 64 { return false; }
+    var expanded = sha512(seed);
+    expanded[0] &= 248;
+    expanded[31] = (expanded[31] & 63) | 64;
+    let pk = public_point(expanded[..32]);
+    if key != pk[..] { return false; }
+    var input = str(expanded[32..]);
+    input.append(message);
+    let digest = sha512(input);
+    let r = scalar_mod(digest);
+    let point = public_point(r);
+    var challenge = str(point[..]);
+    challenge.append(pk);
+    challenge.append(message);
+    let hash = sha512(challenge);
+    let h = scalar_mod(hash);
+    var acc: i64[64] = [0; 64];
+    for i in 32 {
+        acc[i] += r[i];
+        for j in 32 { acc[i + j] += (h[i] as i64) * expanded[j]; }
+    }
+    var bytes: u8[64] = [0; 64];
+    for i in 64 {
+        bytes[i] = acc[i] as! u8;
+        if i < 63 { acc[i + 1] += acc[i] >> 8; }
+    }
+    let s = scalar_mod(bytes);
+    for i in 32 { signature[i] = point[i]; signature[32 + i] = s[i]; }
+    return true;
+}
+
+// In-handshake CertificateRequest with empty context. No post-handshake auth.
+fn requests_ed25519(s: const u8[:]) -> bool {
+    if s.len < 15 || s[0] != 13 || big(s, 1, 3) != s.len - 4 || s[4] != 0 || big(s, 5, 2) != s.len - 7 { return false; }
+    var off = 7;
+    var seen: i64 = 0;
+    var found = false;
+    while off < s.len {
+        if off + 4 > s.len { return false; }
+        let kind = big(s, off, 2);
+        let size = big(s, off + 2, 2);
+        off += 4;
+        let end = off + size;
+        if end > s.len || (kind != 13 && kind != 47 && kind != 50 && kind != 5 && kind != 18) { return false; }
+        let flag: i64 = 1 << kind;
+        if (seen & flag) != 0 { return false; }
+        seen |= flag;
+        if kind == 13 || kind == 50 {
+            if size < 4 || size % 2 != 0 || big(s, off, 2) != size - 2 { return false; }
+            var has = false;
+            for i in (size - 2) / 2 { if big(s, off + 2 + i * 2, 2) == 0x0807 { has = true; } }
+            if !has { return false; }
+            if kind == 13 { found = true; }
+        } else if kind == 47 {
+            if size < 5 || big(s, off, 2) != size - 2 { return false; }
+            var at = off + 2;
+            while at < end {
+                let n = big(s, at, 2);
+                if n <= 0 || at + 2 + n > end { return false; }
+                at += 2 + n;
+            }
+        } else if size != 0 { return false; }
+        off = end;
+    }
+    return found;
+}
+fn client_proof(leaf: const u8[:], seed: const u8[:], transcript: u8[>..]&, flight: u8[>..]&) -> bool {
+    if leaf.len == 0 || leaf.len > 16000 || seed.len != 32 { return false; }
+    var doc = Span { 0, 0, leaf.len };
+    var outer = Span { .. };
+    var t = Span { .. };
+    var part = Span { .. };
+    var spki = Span { .. };
+    var key = Span { .. };
+    if !tlv(leaf, doc, 48, outer) || doc.pos != doc.end || !tlv(leaf, outer, 48, t) { return false; }
+    if !tlv(leaf, t, 160, part) || !tlv(leaf, t, 2, part) { return false; }
+    for i in 4 { if !tlv(leaf, t, 48, part) { return false; } }
+    if !tlv(leaf, t, 48, spki) || !algorithm(leaf, spki) || !tlv(leaf, spki, 3, key) || key.end - key.first != 33 || leaf[key.first] != 0 || spki.pos != spki.end { return false; }
+    var msg = str("");
+    put16(msg, 0x0b00);
+    put16(msg, leaf.len + 9);
+    put16(msg, 0);
+    put16(msg, leaf.len + 5);
+    msg.push(0);
+    put16(msg, leaf.len);
+    msg.append(leaf);
+    put16(msg, 0);
+    var hash = sha256_init();
+    sha256_update(hash, transcript);
+    sha256_update(hash, msg);
+    let digest = sha256_final(hash);
+    var signed = str("");
+    for i in 64 { signed.push(32); }
+    signed.append("TLS 1.3, client CertificateVerify");
+    signed.push(0);
+    signed.append(digest);
+    var sig: u8[64] = [0; 64];
+    if !sign_ed25519(seed, leaf[key.first + 1..key.end], signed, sig) { return false; }
+    let header: u8[8] = [15, 0, 0, 68, 8, 7, 0, 64];
+    msg.append(header);
+    msg.append(sig);
+    flight.append(msg);
+    transcript.append(msg);
+    return true;
 }

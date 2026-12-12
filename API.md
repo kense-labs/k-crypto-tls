@@ -24,4 +24,8 @@ close()
 - 调用方持有已连接的 TCP 句柄并设置读写超时。用新建的 `Channel` 调用 `handshake(fd, host, trust, now, channel)`。host 是与证书唯一 DNS SAN 完全匹配的小写名称，trust 为直接签发叶证书的 Ed25519 公钥原始 32 字节，now 为调用方提供的可信 UTC 时间整数 YYYYMMDDhhmmss。仅支持 UTCTime 与仅含 SAN 扩展的叶证书。
 - 客户端从 K 标准库读取 64 字节系统随机数，分别用于 ClientHello 和临时标量。协商 X25519、Ed25519 和 TLS_CHACHA20_POLY1305_SHA256。单条 ServerHello 后最多读取 32 条记录，含可选兼容 CCS，握手明文合计最多 65536 字节。只在服务端认证通过且客户端 Finished 发出后返回 true。
 - `send(fd, channel, data)` 每次最多 16384 字节。`receive(fd, channel, out)` 成功追加一条应用记录。禁止复制或并发使用通道。任何失败均须关闭该连接，握手及收发失败会重置双向状态。接收失败保留已有输出，当前不区分对端关闭通知和异常断开，调用方必须另行校验应用消息完整性。
-- `shutdown(fd, channel)` 发送加密 close_notify 并重置通道，`reset(channel)` 仅重置状态。两者都不关闭句柄。未覆盖安全擦除、吊销、客户端证书和会话恢复。协议依据见 [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446)。
+- `shutdown(fd, channel)` 发送加密 close_notify 并重置通道，`reset(channel)` 仅重置状态。两者都不关闭句柄。未覆盖安全擦除、吊销和会话恢复。协议依据见 [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446)。
+
+## 双向认证
+
+`mutual(fd, host, trust, now, leaf, seed, channel)` 在上述实时接口基础上要求服务端发出握手期 CertificateRequest 并允许 Ed25519。传入单张 DER 客户端证书（不超过 16000 字节）及匹配的 32 字节 Ed25519 种子。签名前检查服务端证书、CertificateVerify 和 Finished，并核对本地公钥。客户端证书和签名纳入客户端 Finished 的转录，应用密钥仍由服务端 Finished 处的转录派生。证书颁发者列表仅做结构检查，调用方负责为该端点选择证书。服务端独立决定客户端身份及授权，调用方必须检查应用响应。无会话恢复或握手后认证。签名按 [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.6) 实现，未证明常数时间或安全擦除，限实验环境。
