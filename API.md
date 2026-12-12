@@ -28,8 +28,12 @@ close()
 
 ## 双向认证
 
-`mutual(fd, host, trust, now, leaf, seed, channel)` 在上述实时接口基础上要求服务端发出握手期 CertificateRequest 并允许 Ed25519。传入单张 DER 客户端证书（不超过 16000 字节）及匹配的 32 字节 Ed25519 种子。签名前检查服务端证书、CertificateVerify 和 Finished，并核对本地公钥。客户端证书和签名纳入客户端 Finished 的转录，应用密钥仍由服务端 Finished 处的转录派生。证书颁发者列表仅做结构检查，调用方负责为该端点选择证书。服务端独立决定客户端身份及授权，调用方必须检查应用响应。无会话恢复或握手后认证。签名按 [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.6) 实现，未证明常数时间或安全擦除，限实验环境。
+`mutual(fd, host, trust, now, leaf, seed, channel)` 在上述实时接口基础上要求服务端发出握手期 CertificateRequest 并允许所选签名算法。传入单张 DER 客户端证书（不超过 16000 字节）及匹配的 32 字节 Ed25519 种子或 P-256 SEC1 DER。签名前检查服务端证书、CertificateVerify 和 Finished，并核对本地公钥。客户端证书和签名纳入客户端 Finished 的转录，应用密钥仍由服务端 Finished 处的转录派生。证书颁发者列表仅做结构检查，调用方负责为该端点选择证书。服务端独立决定客户端身份及授权，调用方必须检查应用响应。无会话恢复或握手后认证。Ed25519 签名按 [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.6) 实现，未证明常数时间或安全擦除，限实验环境。
 
 ## P-256 服务端身份
 
-实时 handshake、mutual 和离线 connect 也可接收 P-256 DER 根证书作为 trust。客户端核对叶证书、可选的一层中间证书与本地根，允许对端在末尾附带与本地根完全相同的证书。拒绝额外条目、非空条目扩展或不匹配的 CertificateVerify 签名方案。叶证书须允许服务端认证和数字签名，名称支持多 SAN 中精确小写 DNS 名或 IPv4。IPv4 不发送 SNI。完整限制见[证书库](https://github.com/kense-labs/k-crypto-x509/blob/23fb36cfdc86215fb0d1b1c3ab2c4ca6accafff8/API.md)。此处只扩展服务端身份，mutual 的客户端签名仍使用 Ed25519。
+实时 handshake、mutual 和离线 connect 也可接收 P-256 DER 根证书作为 trust。客户端核对叶证书、可选的一层中间证书与本地根，允许对端在末尾附带与本地根完全相同的证书。拒绝额外条目、非空条目扩展或不匹配的 CertificateVerify 签名方案。叶证书须允许服务端认证和数字签名，名称支持多 SAN 中精确小写 DNS 名或 IPv4。IPv4 不发送 SNI。完整限制见[证书库](https://github.com/kense-labs/k-crypto-x509/blob/23fb36cfdc86215fb0d1b1c3ab2c4ca6accafff8/API.md)。
+
+## P-256 客户端身份
+
+mutual 的 seed 参数也接受 121 字节 [RFC 5915](https://www.rfc-editor.org/rfc/rfc5915) ECPrivateKey DER，须含 P-256 命名曲线和未压缩公钥。此格式与原始 32 字节 Ed25519 种子分开处理。仅支持与签名密钥算法相同的证书签名方案协商。先核对证书中的公钥、密钥文件公钥与标量派生公钥，再生成 ECDSA P-256 SHA-256 CertificateVerify。服务器负责判定客户端证书有效性与权限。无 PEM、PKCS#8 自动识别或证书自动续签。实现使用可变时间密码运算，限隔离实验。
