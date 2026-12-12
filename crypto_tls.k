@@ -429,13 +429,26 @@ fn connect(c: Session&, hello: const u8[:], shared: const u8[:], record: const u
     var reply: u8[>..] = [];
     return authenticate(c, tx, reply, hello, hand, hs, plain, host, trust, now, "", "");
 }
-fn authenticate(c: Session&, tx: Session&, reply: u8[>..]&, hello: const u8[:], hand: const u8[:], hs: const u8[:], s: const u8[:], host: const u8[:], trust: const u8[:], now: i64, leaf: const u8[:], seed: const u8[:]) -> bool {
+// TLS 1.3 EncryptedExtensions, limited to SNI acknowledgement and RFC 7301 h2.
+fn extensions_ok(s: const u8[:], require_h2: bool) -> bool {
+    if s.len < 6 || s[0] != 8 || big(s, 1, 3) != s.len - 4 || big(s, 4, 2) != s.len - 6 { return false; }
+    var pos = 6; var sni = false; var selected = false;
+    while pos < s.len {
+        if pos + 4 > s.len { return false; }
+        let kind = big(s, pos, 2); let n = big(s, pos + 2, 2); pos += 4;
+        if pos + n > s.len { return false; }
+        if kind == 0 && !sni && n == 0 { sni = true; }
+        else if kind == 16 && !selected && s[pos..pos + n] == "\0\x03\x02h2" { selected = true; }
+        else { return false; }
+        pos += n;
+    }
+    return selected == require_h2;
+}
+fn authenticate(c: Session&, tx: Session&, reply: u8[>..]&, hello: const u8[:], hand: const u8[:], hs: const u8[:], s: const u8[:], host: const u8[:], trust: const u8[:], now: i64, leaf: const u8[:], seed: const u8[:], require_h2: bool = false) -> bool {
     let zeros: u8[32] = [0; 32];
     let empty = sha256("");
-    // Empty EncryptedExtensions or an empty server_name acknowledgement.
     var cert = 4 + big(s, 1, 3);
-    if s.len < cert + 14 || s[0] != 8 || big(s, 4, 2) != cert - 6 { return false; }
-    if cert != 6 && (cert != 10 || big(s, 6, 4) != 0) { return false; }
+    if cert < 6 || s.len < cert + 14 || !extensions_ok(s[..cert], require_h2) { return false; }
     if leaf.len != 0 {
         let end = cert + 4 + big(s, cert + 1, 3);
         if end + 14 > s.len || !requests_scheme(s[cert..end], client_scheme(seed)) { return false; }
@@ -578,7 +591,7 @@ fn receive_record(fd: i64, wire: u8[>..]&) -> bool {
     while wire.len < end { if net::read(fd, wire, end - wire.len) <= 0 { return false; } }
     return true;
 }
-fn client_hello(host: const u8[:], random: const u8[:], point: const u8[:], hello: u8[>..]&) -> bool {
+fn client_hello(host: const u8[:], random: const u8[:], point: const u8[:], hello: u8[>..]&, require_h2: bool = false) -> bool {
     if hello.len != 0 || random.len != 32 || point.len != 32 || host.len == 0 || host.len > 253 { return false; }
     for ch in host { if !((ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 45 || ch == 46) { return false; } }
     var ext: u8[>..] = [];
@@ -594,6 +607,7 @@ fn client_hello(host: const u8[:], random: const u8[:], point: const u8[:], hell
     let offers: u8[35] = [0, 43, 0, 3, 2, 3, 4, 0, 10, 0, 4, 0, 2, 0, 29, 0, 13, 0, 6, 0, 4, 8, 7, 4, 3, 0, 51, 0, 38, 0, 36, 0, 29, 0, 32];
     ext.append(offers);
     ext.append(point);
+    if require_h2 { ext.append("\0\x10\0\x05\0\x03\x02h2"); }
     put16(hello, 256);
     put16(hello, 43 + ext.len);
     put16(hello, 771);
@@ -628,7 +642,11 @@ fn mutual(fd: i64, host: const u8[:], trust: const u8[:], now: i64, leaf: const 
     if leaf.len == 0 || leaf.len > 16000 || client_scheme(seed) == 0 { reset(channel); return false; }
     return negotiate(fd, host, trust, now, leaf, seed, channel);
 }
-fn negotiate(fd: i64, host: const u8[:], trust: const u8[:], now: i64, leaf: const u8[:], seed: const u8[:], channel: Channel&) -> bool {
+fn mutual_h2(fd: i64, host: const u8[:], trust: const u8[:], now: i64, leaf: const u8[:], seed: const u8[:], channel: Channel&) -> bool {
+    if leaf.len == 0 || leaf.len > 16000 || client_scheme(seed) == 0 { reset(channel); return false; }
+    return negotiate(fd, host, trust, now, leaf, seed, channel, true);
+}
+fn negotiate(fd: i64, host: const u8[:], trust: const u8[:], now: i64, leaf: const u8[:], seed: const u8[:], channel: Channel&, require_h2: bool = false) -> bool {
     reset(channel);
     var entropy: u8[64] = [0; 64];
     if fd <= 0 || (trust.len != 32 && (trust.len < 128 || trust.len > 16384 || trust[0] != 48)) || !random_bytes(entropy[..]) { return false; }
@@ -636,7 +654,7 @@ fn negotiate(fd: i64, host: const u8[:], trust: const u8[:], now: i64, leaf: con
     base[0] = 9;
     var point: u8[32]  = [0; 32];
     var hello: u8[>..] = [];
-    if !x25519(entropy[32..], base, point) || !client_hello(host, entropy[..32], point, hello) { return false; }
+    if !x25519(entropy[32..], base, point) || !client_hello(host, entropy[..32], point, hello, require_h2) { return false; }
     var packet: u8[>..] = [];
     packet.push(22);
     put16(packet, 769);
@@ -674,7 +692,7 @@ fn negotiate(fd: i64, host: const u8[:], trust: const u8[:], now: i64, leaf: con
             count += 1;
             if count == 5 {
                 var reply: u8[>..] = [];
-                if end != plain.len || !authenticate(channel.rx, channel.tx, reply, hello, hand, hs, plain, host, trust, now, leaf, seed) { return false; }
+                if end != plain.len || !authenticate(channel.rx, channel.tx, reply, hello, hand, hs, plain, host, trust, now, leaf, seed, require_h2) { return false; }
                 if !write_all(fd, reply) { reset(channel); return false; }
                 return true;
             }

@@ -37,3 +37,7 @@ close()
 ## P-256 客户端身份
 
 mutual 的 seed 参数也接受 121 字节 [RFC 5915](https://www.rfc-editor.org/rfc/rfc5915) ECPrivateKey DER，须含 P-256 命名曲线和未压缩公钥。此格式与原始 32 字节 Ed25519 种子分开处理。仅支持与签名密钥算法相同的证书签名方案协商。先核对证书中的公钥、密钥文件公钥与标量派生公钥，再生成 ECDSA P-256 SHA-256 CertificateVerify。服务器负责判定客户端证书有效性与权限。无 PEM、PKCS#8 自动识别或证书自动续签。实现使用可变时间密码运算，限隔离实验。
+
+## HTTP/2 双向认证
+
+mutual_h2(fd, host, trust, now, leaf, seed, channel) 使用 mutual 的参数和身份校验，额外按 RFC 7301 只提供 h2。对端须在 EncryptedExtensions 选中 h2，可同时带空的 SNI 回执。未选择、重复、未知或格式不完整时失败并重置通道，调用方关闭连接。成功后由调用方实现 HTTP/2 帧处理。原有接口不提供 ALPN。

@@ -123,6 +123,7 @@ fn main() {
         law(358 + i, valid, accepted, if valid { public[..] == point } else { public[..] == pristine[..] });
     }
     client_cases();
+    alpn_cases();
 }
 fn add_certificate(entries: u8[>..]&, cert: const u8[:]) {
     entries.push(0);
@@ -159,5 +160,24 @@ fn client_cases() {
         let cv = example_leaf.len + 13;
         let post = if i == 0 { flight.len > cv + 8 && flight[cv + 4] == 4 && flight[cv + 5] == 3 && transcript[..] == str("server", flight) } else { flight.len == 0 && transcript[..] == "server" };
         law(454 + i, i == 0, success, post);
+    }
+}
+
+fn alpn_cases() {
+    let inputs = ["\x08\0\0\x02\0\0", "\x08\0\0\x06\0\x04\0\0\0\0", "\x08\0\0\x0b\0\x09\0\x10\0\x05\0\x03\x02h2", "\x08\0\0\x0f\0\x0d\0\0\0\0\0\x10\0\x05\0\x03\x02h2", "\x08\0\0\x0f\0\x0d\0\x10\0\x05\0\x03\x02h2\0\0\0\0", "\x08\0\0\x14\0\x12\0\x10\0\x05\0\x03\x02h2\0\x10\0\x05\0\x03\x02h2", "\x08\0\0\x0a\0\x08\0\0\0\0\0\0\0\0"];
+    var index = 486;
+    for i in inputs.len {
+        let original = inputs[i];
+        for mode in 2 {
+            for j in 1 + 2 * original.len {
+                var wire = str(original);
+                if j > 0 && j <= original.len { wire[j - 1] ^= 1; }
+                let end = if j > original.len { j - original.len - 1 } else { original.len };
+                let expected = j == 0 && (if mode == 0 { i < 2 } else { i >= 2 && i <= 4 });
+                let before = str(wire);
+                let actual = crypto_tls::extensions_ok(wire[..end], mode == 1);
+                law(index, expected, actual, before[..] == wire[..]); index += 1;
+            }
+        }
     }
 }

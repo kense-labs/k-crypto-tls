@@ -54,7 +54,13 @@ fn main() {
     assert(!crypto_tls::sign_ed25519(seed, apub, "", signature) && signature[..] == expected[..]);
     var dns_hello = str("");
     var ip_hello = str("");
+    var offer = str("");
     assert(crypto_tls::client_hello("localhost", seed, pk, dns_hello));
+    assert(crypto_tls::client_hello("localhost", seed, pk, offer, true));
+    assert(offer.len == dns_hello.len + 9 && offer[offer.len - 9..] == "\0\x10\0\x05\0\x03\x02h2");
+    assert(crypto_tls::big(offer, 1, 3) == offer.len - 4 && crypto_tls::big(offer, 45, 2) == offer.len - 47);
+    var failed = crypto_tls::Channel { .. }; failed.rx.live = true; failed.tx.live = true;
+    assert(!crypto_tls::mutual_h2(0, "localhost", root, 0, "", "", failed) && !failed.rx.live && !failed.tx.live);
     assert(crypto_tls::client_hello("127.0.0.1", seed, pk, ip_hello));
     assert(find(dns_hello, "localhost") > 0 && find(ip_hello, "127.0.0.1") < 0);
     assert(find(ip_hello, "\x00\x0d\x00\x06\x00\x04\x08\x07\x04\x03") > 0);
