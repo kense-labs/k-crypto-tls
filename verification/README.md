@@ -1,19 +1,19 @@
 # 有限域契约验证
 
-- 实现提交 `23674a5738f05ee779d96526a17fad3a156bc121`，工具 `k v0.2.2-1-gad64ed9-dirty (runtime 2f7840622c2e)`
-- [端到端程序](../tests/e2e.k) 通过。验证范围为TLS 1.3 客户端接收子集。调用方提供 Hello 转录和协商后的共享秘密。检查单条加密服务端握手、Ed25519 直接签发证书、主机名、CertificateVerify、Finished 及 ChaCha20-Poly1305 应用记录。只支持空 EncryptedExtensions 与空会话 ID。没有实时协商、客户端发送、重分片或完整 PKIX，禁止用于生产。
-- [独立判据及枚举](model.k) 生成 16 个观察值，期望为真的有 1 个，为假的有 15 个。
-- 输入边界为固定独立握手记录及 16 组主机名、信任根、记录篡改和共享秘密组合。只检查离线接收状态。
-- 契约文件 SHA-256 为 `2f125ca2f86ca8648f9cd3ca6fec812651d44c00431a85817e3fda49c36d548e`。
+- 实现提交 `175e8774c34c082b4f26ddeaa4a1bd3feb1eaf06`，工具 `k v0.4.1-65-gaa152f5 (runtime ad0b647c1a57)`
+- [端到端程序](../tests/e2e.k) 通过。验证范围为TLS 1.3 客户端接收子集。调用方提供 Hello 转录和协商后的共享秘密。检查单条加密服务端握手、Ed25519 直接签发证书、主机名、CertificateVerify、Finished 及 ChaCha20-Poly1305 应用记录。只支持空 EncryptedExtensions 与空会话 ID。没有实时协商、客户端发送、重分片或完整 PKIX，禁止用于生产。 独立提供 X25519 密钥交换，拒绝全零结果和尺寸错误。未证明常数时间、内存擦除或任意输入的数学正确性。
+- [独立判据及枚举](model.k) 生成 88 个观察值，期望为真的有 65 个，为假的有 23 个。
+- 输入边界为固定独立握手记录及 16 组主机名、信任根、记录篡改和共享秘密组合。只检查离线接收状态。 保留原 16 项，新增 RFC 7748 §6.1 Alice 和 Bob 公钥交换向量的 64 种被屏蔽位组合，另检查 u=0、1 与三个参数各自 31、33 字节失败时输出不变，共 88 项。
+- 契约文件 SHA-256 为 `480414b8a84f96131efe7c550e43a1a647f230e443c9f3481103ef81c1444f64`。
 
 ## 结果
 
 ```text
-states: 31 generated, 16 distinct, 0 left on queue, depth 2
-actions (times enabled): Done=15 Evaluate=15
+states: 175 generated, 88 distinct, 0 left on queue, depth 2
+actions (times enabled): Done=87 Evaluate=87
 VERDICT: PASS
-states: 33 generated, 17 distinct, 0 left on queue, depth 2
-actions (times enabled): Done=16 Evaluate=16
+states: 177 generated, 89 distinct, 0 left on queue, depth 2
+actions (times enabled): Done=88 Evaluate=88
 VERDICT: PASS
 ```
 
@@ -21,7 +21,7 @@ TLC 穷举前 N−1 和全部 N 个观察值。每个编号由 K 测试程序的
 
 ## 反例
 
-在临时副本把 `    if !san(s, t, host) || !verify_signature(root_key, s[start..t.end], s[sig.first + 1..sig.end]) { return false; }` 改为 `    if !san(s, t, "localhost") || !verify_signature(root_key, s[start..t.end], s[sig.first + 1..sig.end]) { return false; }` 后，第 1 号观察值出现反例。预期 0，实际 1，后置条件 1。模型中反转 Observed 判断也触发 ContractHolds 违规。原始源码未被更改。
+在临时副本把 `    if bits == 0 { return false; }` 改为 `    if bits < 0 { return false; }` 后，第 80 号观察值出现反例。预期 0，实际 1，后置条件 0。模型中反转 Observed 判断也触发 ContractHolds 违规。原始源码未被更改。
 
 ## 复核
 

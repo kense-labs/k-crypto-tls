@@ -2,7 +2,7 @@
 
 K 语言的传输安全后端库。**实验性实现** · [MIT](LICENSE) · [生态目录](https://github.com/kense-labs/kense/tree/main/ecosystem)
 
-TLS 1.3 客户端接收子集。调用方提供 Hello 转录和协商后的共享秘密。检查单条加密服务端握手、Ed25519 直接签发证书、主机名、CertificateVerify、Finished 及 ChaCha20-Poly1305 应用记录。只支持空 EncryptedExtensions 与空会话 ID。没有实时协商、客户端发送、重分片或完整 PKIX，禁止用于生产。
+TLS 1.3 客户端接收子集。调用方提供 Hello 转录和协商后的共享秘密。检查单条加密服务端握手、Ed25519 直接签发证书、主机名、CertificateVerify、Finished 及 ChaCha20-Poly1305 应用记录。只支持空 EncryptedExtensions 与空会话 ID。没有实时协商、客户端发送、重分片或完整 PKIX，禁止用于生产。 独立提供 X25519 密钥交换，拒绝全零结果和尺寸错误。未证明常数时间、内存擦除或任意输入的数学正确性。
 
 ## 使用
 
