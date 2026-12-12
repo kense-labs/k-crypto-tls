@@ -52,5 +52,11 @@ fn main() {
     var signature: u8[64] = [0; 64];
     assert(crypto_tls::sign_ed25519(seed, pk, "", signature) && signature[..] == expected[..]);
     assert(!crypto_tls::sign_ed25519(seed, apub, "", signature) && signature[..] == expected[..]);
+    var dns_hello = str("");
+    var ip_hello = str("");
+    assert(crypto_tls::client_hello("localhost", seed, pk, dns_hello));
+    assert(crypto_tls::client_hello("127.0.0.1", seed, pk, ip_hello));
+    assert(find(dns_hello, "localhost") > 0 && find(ip_hello, "127.0.0.1") < 0);
+    assert(find(ip_hello, "\x00\x0d\x00\x06\x00\x04\x08\x07\x04\x03") > 0);
     print("E2E OK");
 }
