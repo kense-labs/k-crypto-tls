@@ -439,3 +439,62 @@ fn connect(c: Session&, hello: const u8[:], shared: const u8[:], record: const u
     let next = derive(hand, "derived", empty, 32); let master = auth(next, zeros);
     let application = derive(master, "s ap traffic", full, 32); install(c, application); return true;
 }
+
+// RFC 7748 section 5. The two adjacent ladder points use X/Z coordinates.
+fn swap_field(a: Field&, b: Field&, bit: i64) {
+    for i in 17 {
+        let delta = (a.a[i] ^ b.a[i]) & (0 - bit);
+        a.a[i] ^= delta;
+        b.a[i] ^= delta;
+    }
+}
+fn x25519(scalar: const u8[:], peer: const u8[:], out: u8[:]) -> bool {
+    if scalar.len != 32 || peer.len != 32 || out.len != 32 { return false; }
+    var k: u8[32] = [0;32];
+    for i in 32 { k[i] = scalar[i]; }
+    k[0] &= 248;
+    k[31] = (k[31] & 127) | 64;
+    var u = ZERO;
+    for j in 255 { u.a[j / 15] |= (((peer[j / 8] as i64) >> (j % 8)) & 1) << (j % 15); }
+    u = reduce_field(u);
+    var x = ONE;
+    var z = ZERO;
+    var next_x = u;
+    var next_z = ONE;
+    var last: i64 = 0;
+    var a24 = ZERO;
+    a24.a[0] = 121665 % 32768;
+    a24.a[1] = 3;
+    for i in 255 {
+        let j = 254 - i;
+        let bit = ((k[j / 8] as i64) >> (j % 8)) & 1;
+        swap_field(x, next_x, last ^ bit);
+        swap_field(z, next_z, last ^ bit);
+        last = bit;
+        let a = plus(x,z);
+        let b = sub(x,z);
+        let aa = mul(a,a);
+        let bb = mul(b,b);
+        let e = sub(aa,bb);
+        let da = mul(sub(next_x,next_z),a);
+        let cb = mul(plus(next_x,next_z),b);
+        let sum = plus(da,cb);
+        let diff = sub(da,cb);
+        next_x = mul(sum,sum);
+        next_z = mul(u,mul(diff,diff));
+        x = mul(aa,bb);
+        z = mul(e,plus(aa,mul(a24,e)));
+    }
+    // The low scalar bit is clamped to zero, so no final exchange is needed.
+    var exp: u8[32] = [255;32];
+    exp[0] = 235;
+    exp[31] = 127;
+    let result = mul(x,power(z,exp));
+    var bits: i64 = 0;
+    for i in 17 { bits |= result.a[i]; }
+    if bits == 0 { return false; }
+    var encoded: u8[32] = [0;32];
+    for i in 255 { encoded[i/8] |= ((((result.a[i/15] >> (i%15)) & 1) << (i%8))) as! u8; }
+    for i in 32 { out[i] = encoded[i]; }
+    return true;
+}

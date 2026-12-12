@@ -16,4 +16,32 @@ fn main() {
         let ok = crypto_tls::connect(c, hello, secret, data[..cut], if (i & 1) == 0 { "localhost" } else { "example.invalid" }, trust, 20260101000000);
         var out: u8[>..] = []; let open = crypto_tls::read(c, data[cut..], out);
         law(i, i == 0, ok, if ok { open && out[..] == "hello" } else { !open && out.len == 0 && !c.live }); }
+    // RFC 7748 section 6.1
+    let alice:  u8[32] = [119, 7, 109, 10, 115, 24, 165, 125, 60, 22, 193, 114, 81, 178, 102, 69, 223, 76, 47, 135, 235, 192, 153, 42, 177, 119, 251, 165, 29, 185, 44, 42];
+    let bpub:   u8[32] = [222, 158, 219, 125, 123, 125, 193, 180, 211, 91, 97, 194, 236, 228, 53, 55, 63, 131, 67, 200, 91, 120, 103, 77, 173, 252, 126, 20, 111, 136, 43, 79];
+    let result: u8[32] = [74, 93, 157, 91, 164, 206, 45, 225, 114, 142, 59, 244, 128, 53, 15, 37, 224, 126, 33, 201, 71, 209, 158, 51, 118, 240, 155, 60, 30, 22, 23, 66];
+    for i in 64 {
+        var scalar = alice;
+        scalar[0] ^= (i & 7) as! u8;
+        scalar[31] ^= ((i & 24) << 3) as! u8;
+        var peer = bpub;
+        peer[31] ^= ((i & 32) << 2) as! u8;
+        var key: u8[32] = [0; 32];
+        let success = crypto_tls::x25519(scalar, peer, key);
+        law(16 + i, true, success, key[..] == result[..]);
+    }
+    let sentinel: u8[33] = [42; 33];
+    for i in 8 {
+        var key = sentinel;
+        var peer:   u8[33] = [0; 33];
+        var scalar: u8[33] = [0; 33];
+        for j in 32 { peer[j] = bpub[j]; scalar[j] = alice[j]; }
+        if i < 2 { for j in 32 { peer[j] = 0; } peer[0] = i as! u8; }
+        let n = if i % 2 == 0 { 31 } else { 33 };
+        let a = if i / 2 == 1 { n } else { 32 };
+        let b = if i / 2 == 2 { n } else { 32 };
+        let c = if i / 2 == 3 { n } else { 32 };
+        let success = crypto_tls::x25519(scalar[..a], peer[..b], key[..c]);
+        law(80 + i, false, success, key[..] == sentinel[..]);
+    }
 }
