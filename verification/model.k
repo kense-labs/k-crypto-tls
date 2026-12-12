@@ -44,4 +44,36 @@ fn main() {
         let success = crypto_tls::x25519(scalar[..a], peer[..b], key[..c]);
         law(80 + i, false, success, key[..] == sentinel[..]);
     }
+    // Both legal extension orders. Flip one low bit at each byte or keep intact.
+    for order in 2 {
+        for pos in 91 {
+            var msg: u8[90] = [0; 90];
+            for j in 44 { msg[j] = hello[130 + j]; }
+            let version = if order == 0 { 44 } else { 84 };
+            let share = if order == 0 { 50 } else { 44 };
+            for j in 6 { msg[version + j] = hello[174 + j]; }
+            for j in 40 { msg[share + j] = hello[180 + j]; }
+            if pos < 90 { msg[pos] ^= 1; }
+            let valid = pos == 90 || (pos >= 6 && pos < 38) || (pos >= share + 8 && pos < share + 40);
+            var output: u8[32] = [42; 32];
+            let ok = crypto_tls::server_share(msg, output);
+            let post = if valid { output[..] == msg[share + 8..share + 40] } else { output[..] == sentinel[..32] };
+            law(88 + 91 * order + pos, valid, ok, post);
+        }
+    }
+    for i in 16 {
+        var tx = crypto_tls::Session { .. };
+        crypto_tls::install(tx, result);
+        var rx = tx;
+        if (i & 1) != 0 { rx.seq = 1; }
+        if (i & 2) != 0 { rx.key[0] ^= 1; }
+        var record = str("");
+        assert(crypto_tls::protect(tx, 23, "request", record));
+        if (i & 4) != 0 { record[5] ^= 1; }
+        if (i & 8) != 0 { record[record.len - 1] ^= 1; }
+        var dest = str("prefix");
+        let ok = crypto_tls::read(rx, record, dest);
+        let post = if i == 0 { rx.live && rx.seq == 1 && dest[..] == "prefixrequest" } else { !rx.live && rx.seq == 0 && dest[..] == "prefix" };
+        law(270 + i, i == 0, ok, post && tx.seq == 1);
+    }
 }

@@ -1,6 +1,8 @@
 namespace crypto_tls;
 
 import std;
+import net;
+import os;
 
 // SHA-512 constants use the fractional roots of consecutive primes.
 let K512: u64[80] = [
@@ -421,12 +423,22 @@ fn connect(c: Session&, hello: const u8[:], shared: const u8[:], record: const u
     let hand = auth(salt, shared); let hh = sha256(hello); let hs = derive(hand, "s hs traffic", hh, 32);
     var tmp = Session { .. }; install(tmp, hs); var plain: u8[>..] = [];
     if !decrypt(tmp, record, 22, plain) { return false; }
-    let s = plain[..];
-    // Empty EncryptedExtensions, one certificate with empty request context.
-    if s.len < 20 || big(s, 0, 3) != 0x080000 || big(s, 3, 3) != 0x020000 || s[6] != 11 || s[10] != 0 { return false; }
-    let len = big(s, 14, 3); let cv = 19 + len;
-    if cv + 108 != s.len || big(s, 7, 3) != len + 9 || big(s, 11, 3) != len + 5 || big(s, cv - 2, 2) != 0 { return false; }
-    var key: u8[32] = [0; 32]; if !validate_chain(s[17..cv - 2], trust, host, now, key) { return false; }
+    var tx = Session { .. };
+    var reply: u8[>..] = [];
+    return authenticate(c, tx, reply, hello, hand, hs, plain, host, trust, now);
+}
+fn authenticate(c: Session&, tx: Session&, reply: u8[>..]&, hello: const u8[:], hand: const u8[:], hs: const u8[:], s: const u8[:], host: const u8[:], trust: const u8[:], now: i64) -> bool {
+    let zeros: u8[32] = [0; 32];
+    let empty = sha256("");
+    // Empty EncryptedExtensions or an empty server_name acknowledgement.
+    let cert = 4 + big(s, 1, 3);
+    if s.len < cert + 14 || s[0] != 8 || big(s, 4, 2) != cert - 6 { return false; }
+    if cert != 6 && (cert != 10 || big(s, 6, 4) != 0) { return false; }
+    if s[cert] != 11 || s[cert + 4] != 0 { return false; }
+    let len = big(s, cert + 8, 3);
+    let cv = cert + 13 + len;
+    if cv + 108 != s.len || big(s, cert + 1, 3) != len + 9 || big(s, cert + 5, 3) != len + 5 || big(s, cv - 2, 2) != 0 { return false; }
+    var key: u8[32] = [0; 32]; if !validate_chain(s[cert + 11..cv - 2], trust, host, now, key) { return false; }
     if big(s, cv, 4) != 0x0f000044 || big(s, cv + 4, 4) != 0x08070040 || big(s, cv + 72, 4) != 0x14000020 { return false; }
     var transcript = str(hello); transcript.append(s[..cv]); var signed = str("");
     for j in 64 { signed.push(32); } signed.append("TLS 1.3, server CertificateVerify"); signed.push(0);
@@ -437,6 +449,19 @@ fn connect(c: Session&, hello: const u8[:], shared: const u8[:], record: const u
     var mismatch: u8 = 0; for i in 32 { mismatch |= expected[i] ^ s[cv + 76 + i]; } if mismatch != 0 { return false; }
     transcript.append(s[cv + 72..]); let full = sha256(transcript);
     let next = derive(hand, "derived", empty, 32); let master = auth(next, zeros);
+    let hh = sha256(hello);
+    let client_hs = derive(hand, "c hs traffic", hh, 32);
+    let client_key = derive(client_hs, "finished", "", 32);
+    let tag = auth(client_key, full);
+    let header: u8[4] = [20, 0, 0, 32];
+    var finished: u8[>..] = [];
+    finished.append(header);
+    finished.append(tag);
+    var pending = Session { .. };
+    install(pending, client_hs);
+    if !protect(pending, 22, finished, reply) { return false; }
+    let outgoing = derive(master, "c ap traffic", full, 32);
+    install(tx, outgoing);
     let application = derive(master, "s ap traffic", full, 32); install(c, application); return true;
 }
 
@@ -450,7 +475,7 @@ fn swap_field(a: Field&, b: Field&, bit: i64) {
 }
 fn x25519(scalar: const u8[:], peer: const u8[:], out: u8[:]) -> bool {
     if scalar.len != 32 || peer.len != 32 || out.len != 32 { return false; }
-    var k: u8[32] = [0;32];
+    var k: u8[32] = [0; 32];
     for i in 32 { k[i] = scalar[i]; }
     k[0] &= 248;
     k[31] = (k[31] & 127) | 64;
@@ -471,30 +496,180 @@ fn x25519(scalar: const u8[:], peer: const u8[:], out: u8[:]) -> bool {
         swap_field(x, next_x, last ^ bit);
         swap_field(z, next_z, last ^ bit);
         last = bit;
-        let a = plus(x,z);
-        let b = sub(x,z);
-        let aa = mul(a,a);
-        let bb = mul(b,b);
-        let e = sub(aa,bb);
-        let da = mul(sub(next_x,next_z),a);
-        let cb = mul(plus(next_x,next_z),b);
-        let sum = plus(da,cb);
-        let diff = sub(da,cb);
-        next_x = mul(sum,sum);
-        next_z = mul(u,mul(diff,diff));
-        x = mul(aa,bb);
-        z = mul(e,plus(aa,mul(a24,e)));
+        let a = plus(x, z);
+        let b = sub(x, z);
+        let aa = mul(a, a);
+        let bb = mul(b, b);
+        let e = sub(aa, bb);
+        let da = mul(sub(next_x, next_z), a);
+        let cb = mul(plus(next_x, next_z), b);
+        let sum = plus(da, cb);
+        let diff = sub(da, cb);
+        next_x = mul(sum, sum);
+        next_z = mul(u, mul(diff, diff));
+        x = mul(aa, bb);
+        z = mul(e, plus(aa, mul(a24, e)));
     }
     // The low scalar bit is clamped to zero, so no final exchange is needed.
-    var exp: u8[32] = [255;32];
+    var exp: u8[32] = [255; 32];
     exp[0] = 235;
     exp[31] = 127;
-    let result = mul(x,power(z,exp));
+    let result = mul(x, power(z, exp));
     var bits: i64 = 0;
     for i in 17 { bits |= result.a[i]; }
     if bits == 0 { return false; }
-    var encoded: u8[32] = [0;32];
-    for i in 255 { encoded[i/8] |= ((((result.a[i/15] >> (i%15)) & 1) << (i%8))) as! u8; }
+    var encoded: u8[32] = [0; 32];
+    for i in 255 { encoded[i / 8] |= ((((result.a[i / 15] >> (i % 15)) & 1) << (i % 8))) as! u8; }
     for i in 32 { out[i] = encoded[i]; }
     return true;
+}
+
+fn put16(buf: u8[>..]&, value: i64) {
+    buf.push((value >> 8) as! u8);
+    buf.push(value as! u8);
+}
+fn protect(tx: Session&, kind: u8, data: const u8[:], wire: u8[>..]&) -> bool {
+    if !tx.live || tx.seq == 0xffffffffffffffff || data.len > 16384 { return false; }
+    var nonce = tx.iv;
+    for j in 8 { nonce[11 - j] ^= (tx.seq >> (8 * j)) as! u8; }
+    var packet: u8[>..] = [];
+    packet.push(23);
+    put16(packet, 771);
+    put16(packet, data.len + 17);
+    var content = str(data);
+    content.push(kind);
+    var cipher: u8[>..] = [];
+    if !seal_message(tx.key, nonce, packet, content, cipher) { return false; }
+    wire.append(packet);
+    wire.append(cipher);
+    tx.seq += 1;
+    return true;
+}
+fn write_all(fd: i64, bytes: const u8[:]) -> bool {
+    var off = 0;
+    while off < bytes.len {
+        let n = net::write(fd, bytes[off..]);
+        if n <= 0 { return false; }
+        off += n;
+    }
+    return true;
+}
+fn receive_record(fd: i64, wire: u8[>..]&) -> bool {
+    wire.clear();
+    while wire.len < 5 { if net::read(fd, wire, 5 - wire.len) <= 0 { return false; } }
+    let end = 5 + big(wire, 3, 2);
+    if end <= 5 || end > 16645 || big(wire, 1, 2) != 771 { return false; }
+    while wire.len < end { if net::read(fd, wire, end - wire.len) <= 0 { return false; } }
+    return true;
+}
+fn client_hello(host: const u8[:], random: const u8[:], point: const u8[:], hello: u8[>..]&) -> bool {
+    if hello.len != 0 || random.len != 32 || point.len != 32 || host.len == 0 || host.len > 253 { return false; }
+    for ch in host { if !((ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 45 || ch == 46) { return false; } }
+    var ext: u8[>..] = [];
+    put16(ext, 0);
+    put16(ext, host.len + 5);
+    put16(ext, host.len + 3);
+    ext.push(0);
+    put16(ext, host.len);
+    ext.append(host);
+    // supported_versions, supported_groups, signature_algorithms and key_share
+    let offers: u8[33] = [0, 43, 0, 3, 2, 3, 4, 0, 10, 0, 4, 0, 2, 0, 29, 0, 13, 0, 4, 0, 2, 8, 7, 0, 51, 0, 38, 0, 36, 0, 29, 0, 32];
+    ext.append(offers);
+    ext.append(point);
+    put16(hello, 256);
+    put16(hello, 43 + ext.len);
+    put16(hello, 771);
+    hello.append(random);
+    let suite: u8[7] = [0, 0, 2, 19, 3, 1, 0];
+    hello.append(suite);
+    put16(hello, ext.len);
+    hello.append(ext);
+    return true;
+}
+// This offer has no legacy session ID. Exactly two extensions may be selected.
+fn server_share(s: const u8[:], peer: u8[:]) -> bool {
+    if s.len != 90 || peer.len != 32 || big(s, 0, 4) != 0x02000056 || big(s, 4, 2) != 771 || big(s, 38, 4) != 0x00130300 || big(s, 42, 2) != 46 { return false; }
+    let retry: u8[32] = [207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145, 194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156];
+    if s[6..38] == retry[..] { return false; }
+    let version = if big(s, 44, 2) == 43 { 44 } else { 84 };
+    let share = if version == 44 { 50 } else { 44 };
+    if big(s, version, 4) != 0x002b0002 || big(s, version + 4, 2) != 772 { return false; }
+    if big(s, share, 4) != 0x00330024 || big(s, share + 4, 4) != 0x001d0020 { return false; }
+    for i in 32 { peer[i] = s[share + 8 + i]; }
+    return true;
+}
+struct Channel { rx: Session = Session { .. }, tx: Session = Session { .. } }
+fn reset(channel: Channel&) {
+    close(channel.rx);
+    close(channel.tx);
+}
+fn handshake(fd: i64, host: const u8[:], trust: const u8[:], now: i64, channel: Channel&) -> bool {
+    reset(channel);
+    var entropy: u8[64] = [0; 64];
+    if fd <= 0 || trust.len != 32 || !random_bytes(entropy[..]) { return false; }
+    var base: u8[32] = [0; 32];
+    base[0] = 9;
+    var point: u8[32]  = [0; 32];
+    var hello: u8[>..] = [];
+    if !x25519(entropy[32..], base, point) || !client_hello(host, entropy[..32], point, hello) { return false; }
+    var packet: u8[>..] = [];
+    packet.push(22);
+    put16(packet, 769);
+    put16(packet, hello.len);
+    packet.append(hello);
+    if !write_all(fd, packet) || !receive_record(fd, packet) || packet[0] != 22 { return false; }
+    var peer:   u8[32] = [0; 32];
+    var shared: u8[32] = [0; 32];
+    if !server_share(packet[5..], peer) || !x25519(entropy[32..], peer, shared) { return false; }
+    hello.append(packet[5..]);
+    let zeros: u8[32] = [0; 32];
+    let early = auth(zeros, zeros);
+    let empty = sha256("");
+    let salt = derive(early, "derived", empty, 32);
+    let hand = auth(salt, shared);
+    let hh = sha256(hello);
+    let hs = derive(hand, "s hs traffic", hh, 32);
+    var tmp = Session { .. };
+    install(tmp, hs);
+    var plain: u8[>..] = [];
+    var offset = 0;
+    var count = 0;
+    let types: u8[4] = [8, 11, 15, 20];
+    for step in 32 {
+        if !receive_record(fd, packet) { return false; }
+        if step == 0 && packet.len == 6 && packet[0] == 20 && packet[5] == 1 { continue; }
+        let before = plain.len;
+        if !decrypt(tmp, packet, 22, plain) || plain.len == before || plain.len > 65536 { return false; }
+        while offset + 4 <= plain.len {
+            if plain[offset] != types[count] { return false; }
+            let end = offset + 4 + big(plain, offset + 1, 3);
+            if end > plain.len { break; }
+            offset = end;
+            count += 1;
+            if count == 4 {
+                var reply: u8[>..] = [];
+                if end != plain.len || !authenticate(channel.rx, channel.tx, reply, hello, hand, hs, plain, host, trust, now) { return false; }
+                if !write_all(fd, reply) { reset(channel); return false; }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+fn send(fd: i64, channel: Channel&, data: const u8[:]) -> bool {
+    var packet: u8[>..] = [];
+    if !protect(channel.tx, 23, data, packet) || !write_all(fd, packet) { reset(channel); return false; }
+    return true;
+}
+fn receive(fd: i64, channel: Channel&, data: u8[>..]&) -> bool {
+    var packet: u8[>..] = [];
+    if !channel.rx.live || !receive_record(fd, packet) || !read(channel.rx, packet, data) { reset(channel); return false; }
+    return true;
+}
+fn shutdown(fd: i64, channel: Channel&) -> bool {
+    var packet: u8[>..] = [];
+    let alert: u8[2] = [1, 0];
+    let ok = protect(channel.tx, 21, alert, packet) && write_all(fd, packet);
+    reset(channel);
+    return ok;
 }

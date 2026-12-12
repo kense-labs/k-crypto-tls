@@ -17,4 +17,11 @@ close()
 
 ## 已实现的 X25519
 
-`crypto_tls::x25519(scalar, peer, out) -> bool` 接受三个 32 字节切片。使用 [RFC 7748 §5–6.1](https://www.rfc-editor.org/rfc/rfc7748#section-5) 的小端编码。传入首字节为 9、其余为零的基点可导出公钥。传入对端公钥可导出共享秘密。长度不符或计算结果全零时返回 false，保持输出原样。调用方负责提供新鲜随机标量和验证对端身份。当前 connect 仍接收外部握手转录及共享秘密，未集成在线协商。仅供测试，未验证侧信道防护。
+`crypto_tls::x25519(scalar, peer, out) -> bool` 接受三个 32 字节切片。使用 [RFC 7748 §5–6.1](https://www.rfc-editor.org/rfc/rfc7748#section-5) 的小端编码。传入首字节为 9、其余为零的基点可导出公钥。传入对端公钥可导出共享秘密。长度不符或计算结果全零时返回 false，保持输出原样。调用方负责提供新鲜随机标量和验证对端身份。离线 connect 接收外部握手转录及共享秘密。实时协商使用 handshake。仅供测试，未验证侧信道防护。
+
+## 实时客户端
+
+- 调用方持有已连接的 TCP 句柄并设置读写超时。用新建的 `Channel` 调用 `handshake(fd, host, trust, now, channel)`。host 是与证书唯一 DNS SAN 完全匹配的小写名称，trust 为直接签发叶证书的 Ed25519 公钥原始 32 字节，now 为调用方提供的可信 UTC 时间整数 YYYYMMDDhhmmss。仅支持 UTCTime 与仅含 SAN 扩展的叶证书。
+- 客户端从 K 标准库读取 64 字节系统随机数，分别用于 ClientHello 和临时标量。协商 X25519、Ed25519 和 TLS_CHACHA20_POLY1305_SHA256。单条 ServerHello 后最多读取 32 条记录，含可选兼容 CCS，握手明文合计最多 65536 字节。只在服务端认证通过且客户端 Finished 发出后返回 true。
+- `send(fd, channel, data)` 每次最多 16384 字节。`receive(fd, channel, out)` 成功追加一条应用记录。禁止复制或并发使用通道。任何失败均须关闭该连接，握手及收发失败会重置双向状态。接收失败保留已有输出，当前不区分对端关闭通知和异常断开，调用方必须另行校验应用消息完整性。
+- `shutdown(fd, channel)` 发送加密 close_notify 并重置通道，`reset(channel)` 仅重置状态。两者都不关闭句柄。未覆盖安全擦除、吊销、客户端证书和会话恢复。协议依据见 [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446)。

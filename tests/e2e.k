@@ -31,5 +31,19 @@ fn main() {
     assert(crypto_tls::x25519(bob, apub, key) && key[..] == result[..]);
     base[0] = 0;
     assert(!crypto_tls::x25519(bob, base, key) && key[..] == result[..]);
+    var tx = crypto_tls::Session { .. };
+    crypto_tls::install(tx, result);
+    var rx = tx;
+    var record = str("");
+    var bytes: u8[16385] = [97; 16385];
+    assert(!crypto_tls::protect(tx, 23, bytes, record) && record.len == 0 && tx.seq == 0);
+    assert(crypto_tls::protect(tx, 23, bytes[..16384], record));
+    clear.clear();
+    assert(crypto_tls::read(rx, record, clear) && clear[..] == bytes[..16384]);
+    tx.seq = 0xffffffffffffffff;
+    record.clear();
+    assert(!crypto_tls::protect(tx, 23, "x", record) && record.len == 0);
+    var peer: u8[32] = [0; 32];
+    for j in 90 { assert(!crypto_tls::server_share(hello[130..130 + j], peer)); }
     print("E2E OK");
 }
