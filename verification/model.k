@@ -180,4 +180,13 @@ fn alpn_cases() {
             }
         }
     }
+    let vectors = ["\0\x02\0\x1d", "\0\x04\0\x1d\0\x17", "\0\x04\xff\xff\0\xff", "\0\0", "\0\x03\0\x1d\0", "\0\x04\0\x1d", "\0\x04\0\x1d\0\x1d", "\0\x02\0\x1d\0\x17"];
+    for i in 8 { for copies in 2 { for h2 in 2 { for need in 2 {
+        var body = str("");
+        for j in copies + 1 { body.append("\0\x0a"); crypto_tls::put16(body, vectors[i].len); body.append(vectors[i]); }
+        if h2 == 1 { body.append("\0\x10\0\x05\0\x03\x02h2"); }
+        var msg = str("\x08\0"); crypto_tls::put16(msg, body.len + 2); crypto_tls::put16(msg, body.len); msg.append(body);
+        let before = str(msg);
+        law(index, i < 3 && copies == 0 && h2 == need, crypto_tls::extensions_ok(msg, need == 1), before == msg); index += 1;
+    } } } }
 }

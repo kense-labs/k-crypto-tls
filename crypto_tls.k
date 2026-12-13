@@ -429,15 +429,26 @@ fn connect(c: Session&, hello: const u8[:], shared: const u8[:], record: const u
     var reply: u8[>..] = [];
     return authenticate(c, tx, reply, hello, hand, hs, plain, host, trust, now, "", "");
 }
-// TLS 1.3 EncryptedExtensions, limited to SNI acknowledgement and RFC 7301 h2.
+// TLS 1.3 EncryptedExtensions, limited to SNI acknowledgement, supported groups and RFC 7301 h2.
 fn extensions_ok(s: const u8[:], require_h2: bool) -> bool {
     if s.len < 6 || s[0] != 8 || big(s, 1, 3) != s.len - 4 || big(s, 4, 2) != s.len - 6 { return false; }
-    var pos = 6; var sni = false; var selected = false;
+    var pos = 6; var sni = false; var selected = false; var groups = false;
     while pos < s.len {
         if pos + 4 > s.len { return false; }
         let kind = big(s, pos, 2); let n = big(s, pos + 2, 2); pos += 4;
         if pos + n > s.len { return false; }
         if kind == 0 && !sni && n == 0 { sni = true; }
+        else if kind == 10 && !groups {
+            if n < 4 || n % 2 != 0 || big(s, pos, 2) != n - 2 { return false; }
+            var seen: u8[8192] = [0; 8192];
+            var j = pos + 2;
+            while j < pos + n {
+                let id = big(s, j, 2); let mask = (1 << (id % 8)) as u8;
+                if (seen[id / 8] & mask) != 0 { return false; }
+                seen[id / 8] |= mask; j += 2;
+            }
+            groups = true;
+        }
         else if kind == 16 && !selected && s[pos..pos + n] == "\0\x03\x02h2" { selected = true; }
         else { return false; }
         pos += n;
