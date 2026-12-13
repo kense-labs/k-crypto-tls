@@ -41,3 +41,5 @@ mutual 的 seed 参数也接受 121 字节 [RFC 5915](https://www.rfc-editor.org
 ## HTTP/2 双向认证
 
 mutual_h2(fd, host, trust, now, leaf, seed, channel) 使用 mutual 的参数和身份校验，额外按 RFC 7301 只提供 h2。对端须在 EncryptedExtensions 选中 h2，可同时带空的 SNI 回执。未选择、重复、未知或格式不完整时失败并重置通道，调用方关闭连接。成功后由调用方实现 HTTP/2 帧处理。原有接口不提供 ALPN。
+
+TLS 1.3 客户端允许服务端在 EncryptedExtensions 中返回一次 supported_groups。列表须为非空的 16 位组编号序列，长度匹配且组编号互异。此信息不改变已协商的 X25519 密钥交换，不保存到后续连接。
