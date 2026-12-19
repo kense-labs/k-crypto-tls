@@ -1,5 +1,6 @@
 namespace crypto_ecdsa;
 import std;
+import os;
 import .modular;
 import .digest_sha2;
 struct Point { x: modular::Num = modular::Num { .. }, y: modular::Num = modular::Num { .. }, z: modular::Num = modular::Num { .. } }
@@ -175,6 +176,40 @@ fn sign_p256(secret: const u8[:], point: const u8[:], message: const u8[:], out:
         input[32] = 0;
         k = mac256(k, input[..33]);
         v = mac256(k, v);
+    }
+    return false;
+}
+
+// RFC 5915, namedCurve secp256r1 with uncompressed publicKey.
+fn encode_sec1(scalar: const u8[:], out: u8[:]) -> bool {
+    if scalar.len != 32 || out.len != 121 { return false; }
+    let d = modular::load(scalar);
+    let n = order();
+    if modular::zero(d, 8) || modular::cmp(d, n.modulus, 8) >= 0 { return false; }
+    let f = prime();
+    let p = times_base(f, d);
+    if modular::zero(p.z, 8) { return false; }
+    let inv = inverse(f, p.z);
+    let zz = square(f, inv);
+    let x = modular::leave(f, modular::mul(f, p.x, zz));
+    let y = modular::leave(f, modular::mul(f, p.y, modular::mul(f, zz, inv)));
+    var result: u8[121] = [0; 121];
+    let prefix = "\x30\x77\x02\x01\x01\x04\x20";
+    let curve = "\xa0\x0a\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\xa1\x44\x03\x42\x00\x04";
+    for i in prefix.len { result[i] = prefix[i]; }
+    for i in 32 { result[7 + i] = scalar[i]; }
+    for i in curve.len { result[39 + i] = curve[i]; }
+    modular::store(x, result[57..89]);
+    modular::store(y, result[89..121]);
+    for i in 121 { out[i] = result[i]; }
+    return true;
+}
+fn generate_sec1(out: u8[:]) -> bool {
+    if out.len != 121 { return false; }
+    var candidate: u8[32] = [0; 32];
+    for attempt in 16 {
+        if !random_bytes(candidate[..]) { return false; }
+        if encode_sec1(candidate, out) { return true; }
     }
     return false;
 }

@@ -135,7 +135,7 @@ fn algorithm(s: const u8[:], parent: Span&) -> bool {
 fn utc(s: const u8[:], v: Span&) -> i64 {
     var t = Span { .. }; if !tlv(s, v, 23, t) || t.end - t.first != 13 || s[t.end - 1] != 'Z' { return -1; }
     let digits = s[t.first..t.end - 1]; var x = 0;
-    for c in digits { if c < '0' || c > '9' { return -1; } x = x * 10 + (c as i64) - 48; }
+    for c in digits { if c < '0' || c > '9' { return -1; } x = x * 10 + c - 48; }
     return x + (if x < 500000000000 { 20000000000000 } else { 19000000000000 });
 }
 fn san(s: const u8[:], t: Span&, host: const u8[:]) -> bool {
@@ -339,35 +339,83 @@ fn xor_text(key: const u8[:], nonce: const u8[:], s: const u8[:], out: u8[>..]&)
     for j in (s.len + 63) / 64 { let mask = stream(key, nonce, (j + 1) as u32);
         for k in min(64, s.len - 64 * j) { out.push(s[64 * j + k] ^ mask[k]); } }
 }
-// Thirteen radix-1024 limbs. Reduce the high terms with 2^130 = 5 mod p.
-fn limbs(bytes: const u8[:]) -> i64[13] {
-    var a: i64[13] = [0; 13];
-    for j in 128 { a[j / 10] |= (((bytes[j / 8] as i64) >> (j % 8)) & 1) << (j % 10); }
-    return a;
+// RFC 8439 §2.8 pads each AEAD input to 16 bytes before Poly1305.
+// Five radix-2^26 words cover 130 bits. All intermediates are nonnegative
+// and below 2^58. The carry schedule is independent of the message and key.
+let POLY_MASK: i64 = 67108863;
+
+fn poly_words(bytes: const u8[:], base: i64) -> i64[5] {
+    let a = load32(bytes,base) as i64;
+    let b = load32(bytes,base+4) as i64;
+    let c = load32(bytes,base+8) as i64;
+    let d = load32(bytes,base+12) as i64;
+    return [a & POLY_MASK, ((a >> 26) | (b << 6)) & POLY_MASK,
+            ((b >> 20) | (c << 12)) & POLY_MASK, ((c >> 14) | (d << 18)) & POLY_MASK,
+            d >> 8];
 }
-fn normalize(a: i64[:]) {
-    for pass in 3 { for j in 12 { a[j + 1] += a[j] / 1024; a[j] %= 1024; }
-        a[0] += 5 * (a[12] / 1024); a[12] %= 1024; }
-}
+
 fn absorb(h: i64[:], r: const i64[:], s: const u8[:]) {
+    let r0 = r[0]; let r1 = r[1]; let r2 = r[2]; let r3 = r[3]; let r4 = r[4];
+    let f1 = 5*r1; let f2 = 5*r2; let f3 = 5*r3; let f4 = 5*r4;
     for chunk in (s.len + 15) / 16 {
-        var b: u8[16] = [0; 16]; for j in min(16, s.len - chunk * 16) { b[j] = s[chunk * 16 + j]; }
-        let m = limbs(b); for j in 13 { h[j] += m[j]; } h[12] += 256;
-        var v: i64[13] = [0; 13];
-        for i in 13 { for j in 13 { let k = i + j; v[k % 13] += h[i] * r[j] * (if k >= 13 { 5 } else { 1 }); } }
-        normalize(v); for i in 13 { h[i] = v[i]; }
+        let pos = chunk * 16;
+        var m: i64[5] = [0; 5];
+        if s.len - pos >= 16 {
+            m = poly_words(s,pos);
+        } else {
+            var tail: u8[16] = [0; 16];
+            for j in s.len - pos { tail[j] = s[pos+j]; }
+            m = poly_words(tail,0);
+        }
+        let a = h[0] + m[0];
+        let b = h[1] + m[1];
+        let c = h[2] + m[2];
+        let d = h[3] + m[3];
+        let e = h[4] + m[4] + 16777216;
+        // Fold terms of degree >= 5 using 2^130 = 5 mod (2^130 - 5).
+        var v0 = a*r0 + b*f4 + c*f3 + d*f2 + e*f1;
+        var v1 = a*r1 + b*r0 + c*f4 + d*f3 + e*f2;
+        var v2 = a*r2 + b*r1 + c*r0 + d*f4 + e*f3;
+        var v3 = a*r3 + b*r2 + c*r1 + d*r0 + e*f4;
+        var v4 = a*r4 + b*r3 + c*r2 + d*r1 + e*r0;
+        for pass in 3 {
+            v1 += v0 >> 26; v0 &= POLY_MASK;
+            v2 += v1 >> 26; v1 &= POLY_MASK;
+            v3 += v2 >> 26; v2 &= POLY_MASK;
+            v4 += v3 >> 26; v3 &= POLY_MASK;
+            v0 += 5 * (v4 >> 26); v4 &= POLY_MASK;
+        }
+        h[0] = v0; h[1] = v1; h[2] = v2; h[3] = v3; h[4] = v4;
     }
 }
+
 fn mac(key: const u8[:], nonce: const u8[:], aad: const u8[:], ct: const u8[:]) -> u8[16] {
-    var one = stream(key, nonce, 0); for i in 4 { one[4 * i + 3] &= 15; } for i in 1..4 { one[4 * i] &= 252; }
-    let r = limbs(one); var h: i64[13] = [0; 13]; absorb(h, r, aad); absorb(h, r, ct);
-    var lengths: u8[16] = [0; 16]; for i in 8 { lengths[i] = (aad.len >> (8 * i)) as! u8; lengths[i + 8] = (ct.len >> (8 * i)) as! u8; }
-    absorb(h, r, lengths);
-    var plus = h; plus[0] += 5; for j in 12 { plus[j + 1] += plus[j] / 1024; plus[j] %= 1024; }
-    if plus[12] >= 1024 { h = plus; }
-    var out: u8[16] = [0; 16]; var carry = 0;
-    for i in 16 { var v = carry + one[16 + i]; for j in 8 { let k = 8 * i + j; v += ((h[k / 10] >> (k % 10)) & 1) << j; }
-        out[i] = v as! u8; carry = v / 256; }
+    var one = stream(key,nonce,0);
+    for i in 4 { one[4*i+3] &= 15; }
+    for i in 1..4 { one[4*i] &= 252; }
+    let r = poly_words(one,0);
+    var h: i64[5] = [0; 5];
+    absorb(h,r,aad);
+    absorb(h,r,ct);
+    var lengths: u8[16] = [0; 16];
+    for i in 8 {
+        lengths[i] = (aad.len >> (8*i)) as! u8;
+        lengths[i+8] = (ct.len >> (8*i)) as! u8;
+    }
+    absorb(h,r,lengths);
+
+    // h >= p iff h+5 carries past bit 129. Modulo 2^128 subtracting p
+    // adds five. Propagate that correction together with the one-time pad.
+    var carry: i64 = 5;
+    for i in 5 { carry = (h[i]+carry) >> 26; }
+    carry *= 5;
+    var out: u8[16] = [0; 16];
+    for i in 4 {
+        let word = ((h[i] >> (6*i)) | (h[i+1] << (26-6*i))) & 4294967295;
+        let sum = word + load32(one,16+4*i) + carry;
+        for j in 4 { out[4*i+j] = (sum >> (8*j)) as! u8; }
+        carry = sum >> 32;
+    }
     return out;
 }
 fn aead_diagnostic(k: const u8[:], n: const u8[:], len: i64) -> const u8[:] {
@@ -937,4 +985,817 @@ fn server_path(entries: const u8[:], trust: const u8[:], host: const u8[:], now:
     if count > 2 { return false; }
     let intermediate = if count == 2 { entries[offsets[1]..ends[1]] } else { "" };
     return crypto_x509::validate_p256(leaf, intermediate, trust, host, now, key);
+}
+
+// ===========================================================================
+// Pure-K RFC 8446 TLS 1.3 Server (+ Optional mTLS), Flexible Client & P-256 Helpers
+// ===========================================================================
+
+fn ecdsa_generate_sec1(out: u8[:]) -> bool {
+    return crypto_ecdsa::generate_sec1(out);
+}
+
+// Re-derive the point. The public suffix of a SEC1 file alone proves no key ownership.
+fn ecdsa_matches_sec1(key: const u8[:], point: const u8[:]) -> bool {
+    var derived: u8[121] = [0; 121];
+    return key.len == 121 && crypto_ecdsa::encode_sec1(key[7..39],derived[..]) &&
+           derived[..] == key && derived[56..121] == point;
+}
+
+fn ecdsa_sign_p256(secret: const u8[:], point: const u8[:], msg: const u8[:], out: u8[>..]&) -> bool {
+    return crypto_ecdsa::sign_p256(secret, point, msg, out);
+}
+
+fn ecdsa_verify_p256(point: const u8[:], msg: const u8[:], sig: const u8[:]) -> bool {
+    var pk = crypto_ecdsa::PublicKey { .. };
+    if crypto_ecdsa::init(pk, point) != 0 { return false; }
+    return crypto_ecdsa::verify_ecdsa(pk, "ECDSA-P256-SHA256-DER", msg, sig) == 0;
+}
+
+fn put24(buf: u8[>..]&, v: i64) {
+    buf.push(((v >> 16) & 255) as! u8);
+    buf.push(((v >> 8) & 255) as! u8);
+    buf.push((v & 255) as! u8);
+}
+
+// Parse an X.509v3 P-256 DER cert: extract TBS range, signature DER, 65-byte P-256 public key,
+// serial hex, Subject CN & Subject Organization (O).
+fn x509_parse_p256(der: const u8[:], tbs_start: i64&, tbs_end: i64&,
+                   sig_out: u8[>..]&, pub_out: u8[>..]&, serial_hex: u8[>..]&,
+                   cn_out: u8[>..]&, org_out: u8[>..]&) -> bool {
+    var doc = Span { 0, 0, der.len };
+    var outer = Span { .. };
+    if !tlv(der, doc, 48, outer) || doc.pos != doc.end { return false; }
+    let t0 = outer.pos;
+    var tbs = Span { .. };
+    var sigalg = Span { .. };
+    var sigbit = Span { .. };
+    if !tlv(der, outer, 48, tbs) || !tlv(der, outer, 48, sigalg) || !tlv(der, outer, 3, sigbit) || outer.pos != outer.end { return false; }
+    if sigbit.end - sigbit.first < 9 || der[sigbit.first] != 0 { return false; }
+    tbs_start = t0;
+    tbs_end = tbs.end;
+    sig_out.clear();
+    sig_out.append(der[sigbit.first + 1..sigbit.end]);
+
+    var part = Span { .. };
+    // Optional [0] version
+    if tbs.pos < tbs.end && der[tbs.pos] == 160 {
+        if !tlv(der, tbs, 160, part) { return false; }
+    }
+    var ser = Span { .. };
+    var issuer = Span { .. };
+    var validity = Span { .. };
+    var subject = Span { .. };
+    var spki = Span { .. };
+    if !tlv(der, tbs, 2, ser) { return false; }
+    if !tlv(der, tbs, 48, part) { return false; } // sig alg
+    if !tlv(der, tbs, 48, issuer) { return false; }
+    if !tlv(der, tbs, 48, validity) { return false; }
+    if !tlv(der, tbs, 48, subject) { return false; }
+    if !tlv(der, tbs, 48, spki) { return false; }
+
+    serial_hex.clear();
+    hex_encode(der[ser.first..ser.end], serial_hex);
+
+    // Extract 65-byte uncompressed P-256 public key from SubjectPublicKeyInfo
+    var spki_alg = Span { .. };
+    var spki_key = Span { .. };
+    if !tlv(der, spki, 48, spki_alg) || !tlv(der, spki, 3, spki_key) { return false; }
+    if spki_key.end - spki_key.first != 66 || der[spki_key.first] != 0 || der[spki_key.first + 1] != 4 { return false; }
+    pub_out.clear();
+    pub_out.append(der[spki_key.first + 1..spki_key.end]);
+
+    // Extract Subject CN (2.5.4.3 = 55 04 03) and O (2.5.4.10 = 55 04 0a)
+    cn_out.clear();
+    org_out.clear();
+    let oid_cn: u8[3] = [85, 4, 3];
+    let oid_o: u8[3] = [85, 4, 10];
+    while subject.pos < subject.end {
+        var rdn = Span { .. };
+        if !tlv(der, subject, 49, rdn) { break; }
+        while rdn.pos < rdn.end {
+            var atv = Span { .. };
+            if !tlv(der, rdn, 48, atv) { break; }
+            var oid = Span { .. };
+            if !tlv(der, atv, 6, oid) { break; }
+            if atv.pos + 2 > atv.end { break; }
+            let vtag = der[atv.pos];
+            var val = Span { .. };
+            if !tlv(der, atv, vtag, val) { break; }
+            if der[oid.first..oid.end] == oid_cn[..] && cn_out.len == 0 {
+                cn_out.append(der[val.first..val.end]);
+            } else if der[oid.first..oid.end] == oid_o[..] && org_out.len == 0 {
+                org_out.append(der[val.first..val.end]);
+            }
+        }
+    }
+    return true;
+}
+
+fn x509_dn_extract_cn_o(dn: const u8[:], cn_out: u8[>..]&, org_out: u8[>..]&) {
+    cn_out.clear();
+    org_out.clear();
+    let oid_cn: u8[3] = [85, 4, 3];
+    let oid_o: u8[3] = [85, 4, 10];
+    var sp = Span { 0, 0, dn.len };
+    while sp.pos < sp.end {
+        var rdn = Span { .. };
+        if !tlv(dn, sp, 49, rdn) { break; }
+        while rdn.pos < rdn.end {
+            var atv = Span { .. };
+            if !tlv(dn, rdn, 48, atv) { break; }
+            var oid = Span { .. };
+            if !tlv(dn, atv, 6, oid) { break; }
+            if atv.pos + 2 > atv.end { break; }
+            let vtag = dn[atv.pos];
+            var val = Span { .. };
+            if !tlv(dn, atv, vtag, val) { break; }
+            if dn[oid.first..oid.end] == oid_cn[..] && cn_out.len == 0 {
+                cn_out.append(dn[val.first..val.end]);
+            } else if dn[oid.first..oid.end] == oid_o[..] && org_out.len == 0 {
+                org_out.append(dn[val.first..val.end]);
+            }
+        }
+    }
+}
+
+fn x509_has_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false; }
+    for i in hay.len - needle.len + 1 {
+        var ok = true;
+        for j in needle.len {
+            if hay[i + j] != needle[j] { ok = false; break; }
+        }
+        if ok { return true; }
+    }
+    return false;
+}
+
+fn x509_extract_issuer_subject(der: const u8[:], issuer_out: u8[>..]&, subject_out: u8[>..]&,
+                               exts_out: u8[>..]&, not_before: u8[>..]&, not_after: u8[>..]&) -> bool {
+    issuer_out.clear(); subject_out.clear(); exts_out.clear(); not_before.clear(); not_after.clear();
+    var doc = Span { 0, 0, der.len };
+    var outer = Span { .. };
+    if !tlv(der, doc, 48, outer) || doc.pos != doc.end { return false; }
+    var tbs = Span { .. };
+    if !tlv(der, outer, 48, tbs) { return false; }
+    var part = Span { .. };
+    if tbs.pos < tbs.end && der[tbs.pos] == 160 {
+        if !tlv(der, tbs, 160, part) { return false; }
+    }
+    var ser = Span { .. };
+    var issuer = Span { .. };
+    var validity = Span { .. };
+    var subject = Span { .. };
+    var spki = Span { .. };
+    if !tlv(der, tbs, 2, ser) || !tlv(der, tbs, 48, part) || !tlv(der, tbs, 48, issuer) || !tlv(der, tbs, 48, validity) || !tlv(der, tbs, 48, subject) || !tlv(der, tbs, 48, spki) {
+        return false;
+    }
+    issuer_out.append(der[issuer.first..issuer.end]);
+    subject_out.append(der[subject.first..subject.end]);
+    var t_nb = Span { .. };
+    var t_na = Span { .. };
+    if validity.pos < validity.end {
+        let tag1 = der[validity.pos];
+        if (tag1 == 23 || tag1 == 24) && tlv(der, validity, tag1, t_nb) {
+            not_before.append(der[t_nb.first..t_nb.end]);
+        }
+        if validity.pos < validity.end {
+            let tag2 = der[validity.pos];
+            if (tag2 == 23 || tag2 == 24) && tlv(der, validity, tag2, t_na) {
+                not_after.append(der[t_na.first..t_na.end]);
+            }
+        }
+    }
+    while tbs.pos < tbs.end {
+        if der[tbs.pos] == 163 {
+            var e3 = Span { .. };
+            if tlv(der, tbs, 163, e3) {
+                exts_out.append(der[e3.first..e3.end]);
+            }
+            break;
+        }
+        let tg = der[tbs.pos];
+        if !tlv(der, tbs, tg, part) { break; }
+    }
+    return true;
+}
+
+fn x509_host_matches(exts: const u8[:], cn: const u8[:], host: const u8[:]) -> bool {
+    if host.len == 0 { return true; }
+    // Check IPv4 SAN (tag 0x87 len 4)
+    var ip4: u8[4] = [0; 4];
+    var oct: i64 = 0; var val: i64 = 0; var dig: i64 = 0; var is_ip = true;
+    for i in host.len {
+        let c = host[i];
+        if c == '.' {
+            if dig == 0 || val > 255 || oct >= 3 { is_ip = false; break; }
+            ip4[oct] = val as! u8; oct += 1; val = 0; dig = 0;
+        } else if c >= '0' && c <= '9' {
+            val = val * 10 + (c - '0'); dig += 1;
+        } else { is_ip = false; break; }
+    }
+    if is_ip && oct == 3 && dig > 0 && val <= 255 {
+        ip4[3] = val as! u8;
+        let ip_pat: u8[6] = [0x87, 0x04, ip4[0], ip4[1], ip4[2], ip4[3]];
+        if x509_has_bytes(exts, ip_pat[..]) { return true; }
+    }
+    // Check DNS SAN (tag 0x82 + len + host)
+    if host.len < 128 {
+        var dns_pat: u8[>..] = [];
+        dns_pat.push(0x82);
+        dns_pat.push(host.len as! u8);
+        dns_pat.append(host);
+        if x509_has_bytes(exts, dns_pat[..]) { return true; }
+    }
+    return cn == host;
+}
+
+fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
+                            want_client_auth: bool, expected_host: const u8[:],
+                            leaf_pub_out: u8[>..]&, cn_out: u8[>..]&, org_out: u8[>..]&) -> bool {
+    var ca_t0: i64 = 0; var ca_t1: i64 = 0;
+    var ca_sig: u8[>..] = []; var ca_pub: u8[>..] = []; var ca_ser: u8[>..] = [];
+    var ca_cn: u8[>..] = []; var ca_org: u8[>..] = [];
+    if !x509_parse_p256(ca_der, ca_t0, ca_t1, ca_sig, ca_pub, ca_ser, ca_cn, ca_org) { return false; }
+
+    var lf_t0: i64 = 0; var lf_t1: i64 = 0;
+    var lf_sig: u8[>..] = []; var lf_ser: u8[>..] = [];
+    if !x509_parse_p256(leaf_der, lf_t0, lf_t1, lf_sig, leaf_pub_out, lf_ser, cn_out, org_out) { return false; }
+
+    var ca_iss: u8[>..] = []; var ca_sub: u8[>..] = []; var ca_exts: u8[>..] = []; var ca_nb: u8[>..] = []; var ca_na: u8[>..] = [];
+    var lf_iss: u8[>..] = []; var lf_sub: u8[>..] = []; var lf_exts: u8[>..] = []; var lf_nb: u8[>..] = []; var lf_na: u8[>..] = [];
+    if !x509_extract_issuer_subject(ca_der, ca_iss, ca_sub, ca_exts, ca_nb, ca_na) { return false; }
+    if !x509_extract_issuer_subject(leaf_der, lf_iss, lf_sub, lf_exts, lf_nb, lf_na) { return false; }
+
+    // 1. Issuer DN must match CA Subject DN
+    if lf_iss.len == 0 || lf_iss[..] != ca_sub[..] { return false; }
+    // 2. BasicConstraints: CA must be CA:TRUE, leaf must NOT be CA:TRUE
+    let bc_ca_true: u8[5] = [0x30, 0x03, 0x01, 0x01, 0xff];
+    if !x509_has_bytes(ca_exts[..], bc_ca_true[..]) { return false; }
+    if x509_has_bytes(lf_exts[..], bc_ca_true[..]) { return false; }
+    // 3. EKU enforcement (clientAuth vs serverAuth)
+    let eku_srv: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+    let eku_cli: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
+    if want_client_auth {
+        if !x509_has_bytes(lf_exts[..], eku_cli[..]) { return false; }
+    } else {
+        if !x509_has_bytes(lf_exts[..], eku_srv[..]) { return false; }
+        if expected_host.len > 0 && !x509_host_matches(lf_exts[..], cn_out[..], expected_host) { return false; }
+    }
+    // 4. Cryptographic ECDSA P-256 signature verification
+    return ecdsa_verify_p256(ca_pub[..], leaf_der[lf_t0..lf_t1], lf_sig[..]);
+}
+
+async fn write_all_async(fd: i64, data: const u8[:], timeout_ms: i32) -> bool {
+    return await net::write_async(fd, data, timeout_ms) == data.len;
+}
+
+async fn receive_record_async(fd: i64, wire: u8[>..]&, timeout_ms: i32) -> bool {
+    wire.clear();
+    while wire.len < 5 {
+        let n = await net::read_async(fd, wire, 5 - wire.len, timeout_ms);
+        if n <= 0 { return false; }
+    }
+    let end = 5 + big(wire, 3, 2);
+    if end <= 5 || end > 16645 || wire[1] != 3 { return false; }
+    while wire.len < end {
+        let n = await net::read_async(fd, wire, end - wire.len, timeout_ms);
+        if n <= 0 { return false; }
+    }
+    return true;
+}
+
+async fn send_async(fd: i64, channel: Channel&, data: const u8[:], timeout_ms: i32) -> bool {
+    var off: i64 = 0;
+    var packet: u8[>..] = [];
+    while off < data.len {
+        let chunk = if data.len - off > 16384 { 16384 } else { data.len - off };
+        if !protect(channel.tx, 23, data[off..off + chunk], packet) { reset(channel); return false; }
+        off += chunk;
+    }
+    if packet.len > 0 && !(await write_all_async(fd, packet[..], timeout_ms)) { reset(channel); return false; }
+    return true;
+}
+
+// Read next application-data record (skips post-handshake NewSessionTicket / ChangeCipherSpec; returns false on close_notify or EOF).
+async fn receive_app_async(fd: i64, channel: Channel&, out: u8[>..]&, timeout_ms: i32) -> bool {
+    var packet: u8[>..] = [];
+    for _ in 32 {
+        if !channel.rx.live { return false; }
+        if !(await receive_record_async(fd, packet, timeout_ms)) { reset(channel); return false; }
+        if packet[0] == 20 { continue; } // ChangeCipherSpec
+        if packet[0] == 21 { reset(channel); return false; } // Plaintext alert
+        if packet[0] != 23 || packet.len < 22 || big(packet, 3, 2) != packet.len - 5 { reset(channel); return false; }
+        if channel.rx.seq == 0xffffffffffffffff { reset(channel); return false; }
+        var nonce = channel.rx.iv;
+        for j in 8 { nonce[11 - j] ^= (channel.rx.seq >> (8 * j)) as! u8; }
+        var clear: u8[>..] = [];
+        if !open_message(channel.rx.key, nonce, packet[..5], packet[5..], clear) { reset(channel); return false; }
+        var n = clear.len;
+        while n > 0 && clear[n - 1] == 0 { n -= 1; }
+        if n == 0 || n > 16385 { reset(channel); return false; }
+        let kind = clear[n - 1];
+        channel.rx.seq += 1;
+        if kind == 23 {
+            out.append(clear[..n - 1]);
+            return true;
+        }
+        if kind == 22 { continue; } // Post-handshake message (e.g. KeyUpdate/NewSessionTicket)
+        if kind == 21 { reset(channel); return false; } // Encrypted close_notify / alert
+        reset(channel);
+        return false;
+    }
+    reset(channel);
+    return false;
+}
+
+async fn shutdown_async(fd: i64, channel: Channel&, timeout_ms: i32) {
+    if !channel.tx.live { return; }
+    var packet: u8[>..] = [];
+    let alert: u8[2] = [1, 0];
+    if protect(channel.tx, 21, alert, packet) {
+        let _ = await write_all_async(fd, packet[..], timeout_ms);
+    }
+    reset(channel);
+}
+
+// Parse RFC 8446 ClientHello: extracts session_id, X25519 peer share, and whether ALPN "http/1.1" was offered.
+fn parse_client_hello(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:], want_http11: bool&) -> bool {
+    if ch.len < 42 || ch[0] != 1 || peer_x25519.len != 32 { return false; }
+    let hs_len = big(ch, 1, 3);
+    if 4 + hs_len != ch.len { return false; }
+    var off: i64 = 38;
+    let sid_len = ch[off] as i64;
+    off += 1;
+    if sid_len > 32 || off + sid_len + 2 > ch.len { return false; }
+    sid_out.clear();
+    sid_out.append(ch[off..off + sid_len]);
+    off += sid_len;
+
+    let cs_len = big(ch, off, 2);
+    off += 2;
+    if cs_len < 2 || cs_len % 2 != 0 || off + cs_len + 1 > ch.len { return false; }
+    var has_chacha = false;
+    var ci: i64 = 0;
+    while ci < cs_len {
+        if big(ch, off + ci, 2) == 0x1303 { has_chacha = true; break; }
+        ci += 2;
+    }
+    if !has_chacha { return false; }
+    off += cs_len;
+
+    let comp_len = ch[off] as i64;
+    off += 1 + comp_len;
+    if off + 2 > ch.len { return false; }
+    let ext_len = big(ch, off, 2);
+    off += 2;
+    let ext_end = off + ext_len;
+    if ext_end > ch.len { return false; }
+
+    var has_tls13 = false;
+    var has_x25519 = false;
+    want_http11 = false;
+    while off + 4 <= ext_end {
+        let etype = big(ch, off, 2);
+        let elen = big(ch, off + 2, 2);
+        off += 4;
+        if off + elen > ext_end { return false; }
+        if etype == 0x002b && elen >= 3 {
+            let vlen = ch[off] as i64;
+            var vi: i64 = 0;
+            while vi + 2 <= vlen && off + 1 + vi + 2 <= off + elen {
+                if big(ch, off + 1 + vi, 2) == 0x0304 { has_tls13 = true; break; }
+                vi += 2;
+            }
+        } else if etype == 0x0033 && elen >= 2 {
+            let ks_len = big(ch, off, 2);
+            var ko = off + 2;
+            let ks_end = off + 2 + ks_len;
+            while ko + 4 <= ks_end && ko + 4 <= off + elen {
+                let grp = big(ch, ko, 2);
+                let klen = big(ch, ko + 2, 2);
+                ko += 4;
+                if ko + klen > off + elen { break; }
+                if grp == 0x001d && klen == 32 {
+                    for i in 32 { peer_x25519[i] = ch[ko + i]; }
+                    has_x25519 = true;
+                }
+                ko += klen;
+            }
+        } else if etype == 0x0010 && elen >= 2 {
+            let alen = big(ch, off, 2);
+            var ao = off + 2;
+            let aend = off + 2 + alen;
+            while ao + 1 <= aend && ao + 1 <= off + elen {
+                let plen = ch[ao] as i64;
+                ao += 1;
+                if ao + plen > off + elen { break; }
+                if ch[ao..ao + plen] == "http/1.1" { want_http11 = true; }
+                ao += plen;
+            }
+        }
+        off += elen;
+    }
+    return has_tls13 && has_x25519;
+}
+
+// Pure-K RFC 8446 TLS 1.3 Server Handshake (TLS_CHACHA20_POLY1305_SHA256 + X25519 + ECDSA P-256 + optional mTLS).
+async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_sec1_key: const u8[:],
+                                      ca_cert_der: const u8[:], ch: Channel&,
+                                      client_cn: u8[>..]&, client_org: u8[>..]&, timeout_ms: i32) -> bool {
+    reset(ch);
+    if srv_cert_der.len < 64 || srv_sec1_key.len != 121 { return false; }
+
+    var rec: u8[>..] = [];
+    if !(await receive_record_async(fd, rec, timeout_ms)) || rec[0] != 22 { return false; }
+    var ch_msg: u8[>..] = [];
+    ch_msg.append(rec[5..]);
+    if ch_msg.len < 4 || ch_msg[0] != 1 { return false; }
+    let ch_total = 4 + big(ch_msg, 1, 3);
+    if ch_total > 16384 { return false; }
+    var ch_recs: i32 = 0;
+    while ch_msg.len < ch_total {
+        if ch_recs >= 16 { return false; }
+        ch_recs += 1;
+        if !(await receive_record_async(fd, rec, timeout_ms)) || rec[0] != 22 { return false; }
+        ch_msg.append(rec[5..]);
+    }
+    if ch_msg.len != ch_total { return false; }
+
+    var sid: u8[>..] = [];
+    var peer_pub: u8[32] = [0; 32];
+    var want_http11 = false;
+    if !parse_client_hello(ch_msg[..], sid, peer_pub[..], want_http11) { return false; }
+
+    var ent: u8[64] = [0; 64];
+    if !random_bytes(ent[..]) { return false; }
+    var base9: u8[32] = [0; 32];
+    base9[0] = 9;
+    var srv_pub: u8[32] = [0; 32];
+    var shared: u8[32] = [0; 32];
+    if !x25519(ent[32..], base9[..], srv_pub[..]) || !x25519(ent[32..], peer_pub[..], shared[..]) { return false; }
+
+    // Build ServerHello
+    var sh_body: u8[>..] = [];
+    put16(sh_body, 0x0303);
+    sh_body.append(ent[..32]);
+    sh_body.push(sid.len as! u8);
+    sh_body.append(sid[..]);
+    put16(sh_body, 0x1303); // TLS_CHACHA20_POLY1305_SHA256
+    sh_body.push(0);
+    // Extensions: supported_versions(0x002b)=0x0304 + key_share(0x0033)=x25519
+    put16(sh_body, 46);
+    put16(sh_body, 0x002b); put16(sh_body, 2); put16(sh_body, 0x0304);
+    put16(sh_body, 0x0033); put16(sh_body, 36); put16(sh_body, 0x001d); put16(sh_body, 32);
+    sh_body.append(srv_pub[..]);
+
+    var sh: u8[>..] = [];
+    sh.push(2);
+    put24(sh, sh_body.len);
+    sh.append(sh_body[..]);
+
+    var out_wire: u8[>..] = [];
+    out_wire.push(22); put16(out_wire, 0x0303); put16(out_wire, sh.len);
+    out_wire.append(sh[..]);
+    if sid.len > 0 {
+        let ccs: u8[6] = [20, 3, 3, 0, 1, 1];
+        out_wire.append(ccs[..]);
+    }
+
+    // Handshake key schedule
+    var transcript: u8[>..] = [];
+    transcript.append(ch_msg[..]);
+    transcript.append(sh[..]);
+
+    let zeros: u8[32] = [0; 32];
+    let empty_h = sha256("");
+    let early = auth(zeros[..], zeros[..]);
+    let salt = derive(early[..], "derived", empty_h[..], 32);
+    let hand = auth(salt[..], shared[..]);
+    let hh = sha256(transcript[..]);
+    let s_hs = derive(hand[..], "s hs traffic", hh[..], 32);
+    let c_hs = derive(hand[..], "c hs traffic", hh[..], 32);
+
+    var hs_tx = Session { .. };
+    var hs_rx = Session { .. };
+    install(hs_tx, s_hs[..]);
+    install(hs_rx, c_hs[..]);
+
+    // Build Encrypted Server Flight
+    var sflight: u8[>..] = [];
+    // 1. EncryptedExtensions
+    if want_http11 {
+        let ee_alpn: u8[21] = [8, 0, 0, 17, 0, 15, 0, 16, 0, 11, 0, 9, 8, 'h', 't', 't', 'p', '/', '1', '.', '1'];
+        sflight.append(ee_alpn[..]);
+    } else {
+        let ee_empty: u8[6] = [8, 0, 0, 2, 0, 0];
+        sflight.append(ee_empty[..]);
+    }
+    // 2. Optional CertificateRequest (mTLS when ca_cert_der provided)
+    let want_mtls = ca_cert_der.len > 0;
+    if want_mtls {
+        // context(0) + ext_len(8) + sig_algs(0x000d, len 4, list 2: 0403 ecdsa_secp256r1_sha256)
+        let cr: u8[15] = [13, 0, 0, 11, 0, 0, 8, 0, 13, 0, 4, 0, 2, 4, 3];
+        sflight.append(cr[..]);
+    }
+    // 3. Certificate
+    let entry_total = 3 + srv_cert_der.len + 2;
+    sflight.push(11);
+    put24(sflight, 1 + 3 + entry_total);
+    sflight.push(0); // empty context
+    put24(sflight, entry_total);
+    put24(sflight, srv_cert_der.len);
+    sflight.append(srv_cert_der);
+    put16(sflight, 0);
+
+    // 4. CertificateVerify (ecdsa_secp256r1_sha256 = 0x0403)
+    var tr_cv: u8[>..] = [];
+    tr_cv.append(transcript[..]);
+    tr_cv.append(sflight[..]);
+    let cv_hash = sha256(tr_cv[..]);
+    var signed_srv: u8[>..] = [];
+    for _ in 64 { signed_srv.push(32); }
+    signed_srv.append("TLS 1.3, server CertificateVerify");
+    signed_srv.push(0);
+    signed_srv.append(cv_hash[..]);
+    var sig_srv: u8[>..] = [];
+    if !ecdsa_sign_p256(srv_sec1_key[7..39], srv_sec1_key[56..121], signed_srv[..], sig_srv) { return false; }
+    sflight.push(15);
+    put24(sflight, 4 + sig_srv.len);
+    put16(sflight, 0x0403);
+    put16(sflight, sig_srv.len);
+    sflight.append(sig_srv[..]);
+
+    // 5. Server Finished
+    var tr_fin: u8[>..] = [];
+    tr_fin.append(transcript[..]);
+    tr_fin.append(sflight[..]);
+    let fin_key = derive(s_hs[..], "finished", "", 32);
+    let srv_fin_hash = sha256(tr_fin[..]);
+    let srv_vd = auth(fin_key[..], srv_fin_hash[..]);
+    sflight.push(20);
+    put24(sflight, 32);
+    sflight.append(srv_vd[..]);
+
+    // Protect & send ServerHello + CCS + encrypted flight in one burst!
+    var soff: i64 = 0;
+    while soff < sflight.len {
+        let take = if sflight.len - soff > 16384 { 16384 } else { sflight.len - soff };
+        if !protect(hs_tx, 22, sflight[soff..soff + take], out_wire) { return false; }
+        soff += take;
+    }
+    if !(await write_all_async(fd, out_wire[..], timeout_ms)) { return false; }
+
+    // Application traffic secrets depend on transcript through Server Finished
+    transcript.append(sflight[..]);
+    let full_srv = sha256(transcript[..]);
+    let master_salt = derive(hand[..], "derived", empty_h[..], 32);
+    let master = auth(master_salt[..], zeros[..]);
+    let s_ap = derive(master[..], "s ap traffic", full_srv[..], 32);
+    let c_ap = derive(master[..], "c ap traffic", full_srv[..], 32);
+
+    // Read Client Handshake Flight (optional Certificate + CertificateVerify + Finished)
+    var cplain: u8[>..] = [];
+    var cpos: i64 = 0;
+    var got_cert = !want_mtls;
+    var got_cv = true;
+    var cli_pub: u8[>..] = [];
+    var cand_cn: u8[>..] = [];
+    var cand_org: u8[>..] = [];
+    var mtls_ok = false;
+
+    for _ in 32 {
+        if !(await receive_record_async(fd, rec, timeout_ms)) { return false; }
+        if rec[0] == 20 { continue; } // ChangeCipherSpec
+        if rec[0] != 23 { return false; }
+        if !decrypt(hs_rx, rec[..], 22, cplain) { return false; }
+
+        while cpos + 4 <= cplain.len {
+            let mtype = cplain[cpos];
+            let mlen = big(cplain, cpos + 1, 3);
+            if cpos + 4 + mlen > cplain.len { break; }
+            let msg = cplain[cpos..cpos + 4 + mlen];
+            cpos += 4 + mlen;
+
+            if !got_cert {
+                if mtype != 11 || mlen < 4 { return false; }
+                let ctx_len = msg[4] as i64;
+                if 5 + ctx_len + 3 > msg.len { return false; }
+                let clist_len = big(msg, 5 + ctx_len, 3);
+                if clist_len > 0 {
+                    let e_off = 5 + ctx_len + 3;
+                    if e_off + 3 > msg.len { return false; }
+                    let cert_len = big(msg, e_off, 3);
+                    if e_off + 3 + cert_len > msg.len { return false; }
+                    let cli_der = msg[e_off + 3..e_off + 3 + cert_len];
+                    if !x509_verify_signed_by_ca(cli_der, ca_cert_der, true, "", cli_pub, cand_cn, cand_org) { return false; }
+                    got_cv = false;
+                }
+                transcript.append(msg);
+                got_cert = true;
+            } else if !got_cv {
+                if mtype != 15 || mlen < 6 { return false; }
+                let scheme = big(msg, 4, 2);
+                let slen = big(msg, 6, 2);
+                if scheme != 0x0403 || 8 + slen != msg.len { return false; }
+                let cv_h = sha256(transcript[..]);
+                var signed_cli: u8[>..] = [];
+                for _ in 64 { signed_cli.push(32); }
+                signed_cli.append("TLS 1.3, client CertificateVerify");
+                signed_cli.push(0);
+                signed_cli.append(cv_h[..]);
+                if !ecdsa_verify_p256(cli_pub[..], signed_cli[..], msg[8..8 + slen]) { return false; }
+                transcript.append(msg);
+                got_cv = true;
+                mtls_ok = true;
+            } else {
+                if mtype != 20 || mlen != 32 { return false; }
+                let c_fin_key = derive(c_hs[..], "finished", "", 32);
+                let c_fin_h = sha256(transcript[..]);
+                let exp_vd = auth(c_fin_key[..], c_fin_h[..]);
+                var diff: u8 = 0;
+                for i in 32 { diff |= exp_vd[i] ^ msg[4 + i]; }
+                if diff != 0 { return false; }
+                install(ch.tx, s_ap[..]);
+                install(ch.rx, c_ap[..]);
+                client_cn.clear();
+                client_org.clear();
+                if mtls_ok {
+                    client_cn.append(cand_cn[..]);
+                    client_org.append(cand_org[..]);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Parse ServerHello accepting both empty and non-empty legacy_session_id and arbitrary extension order.
+fn parse_server_hello_flex(sh: const u8[:], peer_x25519: u8[:]) -> bool {
+    if sh.len < 44 || sh[0] != 2 || peer_x25519.len != 32 { return false; }
+    if 4 + big(sh, 1, 3) != sh.len { return false; }
+    var off: i64 = 38;
+    let sid_len = sh[off] as i64;
+    off += 1 + sid_len;
+    if off + 5 > sh.len { return false; }
+    if big(sh, off, 2) != 0x1303 || sh[off + 2] != 0 { return false; }
+    off += 3;
+    let ext_len = big(sh, off, 2);
+    off += 2;
+    let ext_end = off + ext_len;
+    if ext_end != sh.len { return false; }
+    var has_v = false;
+    var has_ks = false;
+    while off + 4 <= ext_end {
+        let et = big(sh, off, 2);
+        let el = big(sh, off + 2, 2);
+        off += 4;
+        if off + el > ext_end { return false; }
+        if et == 0x002b && el == 2 && big(sh, off, 2) == 0x0304 { has_v = true; }
+        else if et == 0x0033 && el == 36 && big(sh, off, 2) == 0x001d && big(sh, off + 2, 2) == 32 {
+            for i in 32 { peer_x25519[i] = sh[off + 4 + i]; }
+            has_ks = true;
+        }
+        off += el;
+    }
+    return has_v && has_ks;
+}
+
+// Pure-K RFC 8446 TLS 1.3 Client Handshake (verified against ca_cert_der; supports servers sending CertificateRequest for optional mTLS).
+fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], ch: Channel&) -> bool {
+    reset(ch);
+    var ent: u8[64] = [0; 64];
+    if fd <= 0 || !random_bytes(ent[..]) { return false; }
+    var base9: u8[32] = [0; 32];
+    base9[0] = 9;
+    var cli_pub: u8[32] = [0; 32];
+    var hello: u8[>..] = [];
+    if !x25519(ent[32..], base9[..], cli_pub[..]) || !client_hello(host, ent[..32], cli_pub[..], hello, false) { return false; }
+
+    var pkt: u8[>..] = [];
+    pkt.push(22); put16(pkt, 0x0301); put16(pkt, hello.len);
+    pkt.append(hello[..]);
+    if !write_all(fd, pkt[..]) { return false; }
+
+    if !receive_record(fd, pkt) || pkt[0] != 22 { return false; }
+    var srv_pub: u8[32] = [0; 32];
+    if !parse_server_hello_flex(pkt[5..], srv_pub[..]) { return false; }
+    var shared: u8[32] = [0; 32];
+    if !x25519(ent[32..], srv_pub[..], shared[..]) { return false; }
+
+    var transcript: u8[>..] = [];
+    transcript.append(hello[..]);
+    transcript.append(pkt[5..]);
+
+    let zeros: u8[32] = [0; 32];
+    let empty_h = sha256("");
+    let early = auth(zeros[..], zeros[..]);
+    let salt = derive(early[..], "derived", empty_h[..], 32);
+    let hand = auth(salt[..], shared[..]);
+    let hh = sha256(transcript[..]);
+    let s_hs = derive(hand[..], "s hs traffic", hh[..], 32);
+    let c_hs = derive(hand[..], "c hs traffic", hh[..], 32);
+
+    var hs_rx = Session { .. };
+    var hs_tx = Session { .. };
+    install(hs_rx, s_hs[..]);
+    install(hs_tx, c_hs[..]);
+
+    var plain: u8[>..] = [];
+    var pos: i64 = 0;
+    var got_ee = false;
+    var got_cert = false;
+    var got_cv = false;
+    var saw_cert_req = false;
+    var srv_cert_pub: u8[>..] = [];
+
+    for _ in 32 {
+        if !receive_record(fd, pkt) { return false; }
+        if pkt[0] == 20 { continue; }
+        if pkt[0] != 23 { return false; }
+        if !decrypt(hs_rx, pkt[..], 22, plain) { return false; }
+
+        while pos + 4 <= plain.len {
+            let mtype = plain[pos];
+            let mlen = big(plain, pos + 1, 3);
+            if pos + 4 + mlen > plain.len { break; }
+            let msg = plain[pos..pos + 4 + mlen];
+            pos += 4 + mlen;
+
+            if !got_ee {
+                if mtype != 8 { return false; }
+                transcript.append(msg);
+                got_ee = true;
+            } else if !got_cert && mtype == 13 {
+                saw_cert_req = true;
+                transcript.append(msg);
+            } else if !got_cert {
+                if mtype != 11 || mlen < 7 { return false; }
+                let ctx_l = msg[4] as i64;
+                let elen_off = 5 + ctx_l + 3;
+                if elen_off + 3 > msg.len { return false; }
+                let clen = big(msg, elen_off, 3);
+                if elen_off + 3 + clen > msg.len { return false; }
+                let srv_der = msg[elen_off + 3..elen_off + 3 + clen];
+                var scn: u8[>..] = []; var sorg: u8[>..] = [];
+                if ca_cert_der.len > 0 {
+                    if !x509_verify_signed_by_ca(srv_der, ca_cert_der, false, host, srv_cert_pub, scn, sorg) { return false; }
+                } else {
+                    return false;
+                }
+                transcript.append(msg);
+                got_cert = true;
+            } else if !got_cv {
+                if mtype != 15 || mlen < 6 { return false; }
+                let scheme = big(msg, 4, 2);
+                let slen = big(msg, 6, 2);
+                if scheme != 0x0403 || 8 + slen != msg.len { return false; }
+                let cv_h = sha256(transcript[..]);
+                var signed_srv: u8[>..] = [];
+                for _ in 64 { signed_srv.push(32); }
+                signed_srv.append("TLS 1.3, server CertificateVerify");
+                signed_srv.push(0);
+                signed_srv.append(cv_h[..]);
+                if !ecdsa_verify_p256(srv_cert_pub[..], signed_srv[..], msg[8..8 + slen]) { return false; }
+                transcript.append(msg);
+                got_cv = true;
+            } else {
+                if mtype != 20 || mlen != 32 { return false; }
+                let s_fk = derive(s_hs[..], "finished", "", 32);
+                let s_fh = sha256(transcript[..]);
+                let exp_vd = auth(s_fk[..], s_fh[..]);
+                var diff: u8 = 0;
+                for i in 32 { diff |= exp_vd[i] ^ msg[4 + i]; }
+                if diff != 0 { return false; }
+                transcript.append(msg);
+
+                let full_srv = sha256(transcript[..]);
+                let msalt = derive(hand[..], "derived", empty_h[..], 32);
+                let master = auth(msalt[..], zeros[..]);
+                let c_ap = derive(master[..], "c ap traffic", full_srv[..], 32);
+                let s_ap = derive(master[..], "s ap traffic", full_srv[..], 32);
+
+                // Send client flight: empty Certificate (if requested) + Finished
+                var cflight: u8[>..] = [];
+                if saw_cert_req {
+                    let empty_cert: u8[8] = [11, 0, 0, 4, 0, 0, 0, 0];
+                    cflight.append(empty_cert[..]);
+                    transcript.append(empty_cert[..]);
+                }
+                let c_fk = derive(c_hs[..], "finished", "", 32);
+                let c_fh = sha256(transcript[..]);
+                let c_vd = auth(c_fk[..], c_fh[..]);
+                cflight.push(20); put24(cflight, 32); cflight.append(c_vd[..]);
+
+                var reply_wire: u8[>..] = [];
+                if !protect(hs_tx, 22, cflight[..], reply_wire) || !write_all(fd, reply_wire[..]) { return false; }
+                install(ch.tx, c_ap[..]);
+                install(ch.rx, s_ap[..]);
+                return true;
+            }
+        }
+    }
+    return false;
 }
