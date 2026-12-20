@@ -345,10 +345,10 @@ fn xor_text(key: const u8[:], nonce: const u8[:], s: const u8[:], out: u8[>..]&)
 let POLY_MASK: i64 = 67108863;
 
 fn poly_words(bytes: const u8[:], base: i64) -> i64[5] {
-    let a = load32(bytes,base) as i64;
-    let b = load32(bytes,base+4) as i64;
-    let c = load32(bytes,base+8) as i64;
-    let d = load32(bytes,base+12) as i64;
+    let a = load32(bytes, base) as i64;
+    let b = load32(bytes, base + 4) as i64;
+    let c = load32(bytes, base + 8) as i64;
+    let d = load32(bytes, base + 12) as i64;
     return [a & POLY_MASK, ((a >> 26) | (b << 6)) & POLY_MASK,
             ((b >> 20) | (c << 12)) & POLY_MASK, ((c >> 14) | (d << 18)) & POLY_MASK,
             d >> 8];
@@ -356,16 +356,16 @@ fn poly_words(bytes: const u8[:], base: i64) -> i64[5] {
 
 fn absorb(h: i64[:], r: const i64[:], s: const u8[:]) {
     let r0 = r[0]; let r1 = r[1]; let r2 = r[2]; let r3 = r[3]; let r4 = r[4];
-    let f1 = 5*r1; let f2 = 5*r2; let f3 = 5*r3; let f4 = 5*r4;
+    let f1 = 5 * r1; let f2 = 5 * r2; let f3 = 5 * r3; let f4 = 5 * r4;
     for chunk in (s.len + 15) / 16 {
         let pos = chunk * 16;
         var m: i64[5] = [0; 5];
         if s.len - pos >= 16 {
-            m = poly_words(s,pos);
+            m = poly_words(s, pos);
         } else {
             var tail: u8[16] = [0; 16];
-            for j in s.len - pos { tail[j] = s[pos+j]; }
-            m = poly_words(tail,0);
+            for j in s.len - pos { tail[j] = s[pos + j]; }
+            m = poly_words(tail, 0);
         }
         let a = h[0] + m[0];
         let b = h[1] + m[1];
@@ -373,11 +373,11 @@ fn absorb(h: i64[:], r: const i64[:], s: const u8[:]) {
         let d = h[3] + m[3];
         let e = h[4] + m[4] + 16777216;
         // Fold terms of degree >= 5 using 2^130 = 5 mod (2^130 - 5).
-        var v0 = a*r0 + b*f4 + c*f3 + d*f2 + e*f1;
-        var v1 = a*r1 + b*r0 + c*f4 + d*f3 + e*f2;
-        var v2 = a*r2 + b*r1 + c*r0 + d*f4 + e*f3;
-        var v3 = a*r3 + b*r2 + c*r1 + d*r0 + e*f4;
-        var v4 = a*r4 + b*r3 + c*r2 + d*r1 + e*r0;
+        var v0 = a * r0 + b * f4 + c * f3 + d * f2 + e * f1;
+        var v1 = a * r1 + b * r0 + c * f4 + d * f3 + e * f2;
+        var v2 = a * r2 + b * r1 + c * r0 + d * f4 + e * f3;
+        var v3 = a * r3 + b * r2 + c * r1 + d * r0 + e * f4;
+        var v4 = a * r4 + b * r3 + c * r2 + d * r1 + e * r0;
         for pass in 3 {
             v1 += v0 >> 26; v0 &= POLY_MASK;
             v2 += v1 >> 26; v1 &= POLY_MASK;
@@ -390,30 +390,30 @@ fn absorb(h: i64[:], r: const i64[:], s: const u8[:]) {
 }
 
 fn mac(key: const u8[:], nonce: const u8[:], aad: const u8[:], ct: const u8[:]) -> u8[16] {
-    var one = stream(key,nonce,0);
-    for i in 4 { one[4*i+3] &= 15; }
-    for i in 1..4 { one[4*i] &= 252; }
-    let r = poly_words(one,0);
+    var one = stream(key, nonce, 0);
+    for i in 4 { one[4 * i + 3] &= 15; }
+    for i in 1..4 { one[4 * i] &= 252; }
+    let r = poly_words(one, 0);
     var h: i64[5] = [0; 5];
-    absorb(h,r,aad);
-    absorb(h,r,ct);
+    absorb(h, r, aad);
+    absorb(h, r, ct);
     var lengths: u8[16] = [0; 16];
     for i in 8 {
-        lengths[i] = (aad.len >> (8*i)) as! u8;
-        lengths[i+8] = (ct.len >> (8*i)) as! u8;
+        lengths[i] = (aad.len >> (8 * i)) as! u8;
+        lengths[i + 8] = (ct.len >> (8 * i)) as! u8;
     }
-    absorb(h,r,lengths);
+    absorb(h, r, lengths);
 
     // h >= p iff h+5 carries past bit 129. Modulo 2^128 subtracting p
     // adds five. Propagate that correction together with the one-time pad.
     var carry: i64 = 5;
-    for i in 5 { carry = (h[i]+carry) >> 26; }
+    for i in 5 { carry = (h[i] + carry) >> 26; }
     carry *= 5;
     var out: u8[16] = [0; 16];
     for i in 4 {
-        let word = ((h[i] >> (6*i)) | (h[i+1] << (26-6*i))) & 4294967295;
-        let sum = word + load32(one,16+4*i) + carry;
-        for j in 4 { out[4*i+j] = (sum >> (8*j)) as! u8; }
+        let word = ((h[i] >> (6 * i)) | (h[i + 1] << (26 - 6 * i))) & 4294967295;
+        let sum = word + load32(one, 16 + 4 * i) + carry;
+        for j in 4 { out[4 * i + j] = (sum >> (8 * j)) as! u8; }
         carry = sum >> 32;
     }
     return out;
@@ -998,7 +998,7 @@ fn ecdsa_generate_sec1(out: u8[:]) -> bool {
 // Re-derive the point. The public suffix of a SEC1 file alone proves no key ownership.
 fn ecdsa_matches_sec1(key: const u8[:], point: const u8[:]) -> bool {
     var derived: u8[121] = [0; 121];
-    return key.len == 121 && crypto_ecdsa::encode_sec1(key[7..39],derived[..]) &&
+    return key.len == 121 && crypto_ecdsa::encode_sec1(key[7..39], derived[..]) &&
            derived[..] == key && derived[56..121] == point;
 }
 
@@ -1069,7 +1069,7 @@ fn x509_parse_p256(der: const u8[:], tbs_start: i64&, tbs_end: i64&,
     cn_out.clear();
     org_out.clear();
     let oid_cn: u8[3] = [85, 4, 3];
-    let oid_o: u8[3] = [85, 4, 10];
+    let oid_o:  u8[3] = [85, 4, 10];
     while subject.pos < subject.end {
         var rdn = Span { .. };
         if !tlv(der, subject, 49, rdn) { break; }
@@ -1096,7 +1096,7 @@ fn x509_dn_extract_cn_o(dn: const u8[:], cn_out: u8[>..]&, org_out: u8[>..]&) {
     cn_out.clear();
     org_out.clear();
     let oid_cn: u8[3] = [85, 4, 3];
-    let oid_o: u8[3] = [85, 4, 10];
+    let oid_o:  u8[3] = [85, 4, 10];
     var sp = Span { 0, 0, dn.len };
     while sp.pos < sp.end {
         var rdn = Span { .. };
@@ -1185,7 +1185,7 @@ fn x509_host_matches(exts: const u8[:], cn: const u8[:], host: const u8[:]) -> b
     if host.len == 0 { return true; }
     // Check IPv4 SAN (tag 0x87 len 4)
     var ip4: u8[4] = [0; 4];
-    var oct: i64 = 0; var val: i64 = 0; var dig: i64 = 0; var is_ip = true;
+    var oct: i64   = 0; var val: i64 = 0; var dig: i64 = 0; var is_ip = true;
     for i in host.len {
         let c = host[i];
         if c == '.' {
@@ -1214,12 +1214,12 @@ fn x509_host_matches(exts: const u8[:], cn: const u8[:], host: const u8[:]) -> b
 fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
                             want_client_auth: bool, expected_host: const u8[:],
                             leaf_pub_out: u8[>..]&, cn_out: u8[>..]&, org_out: u8[>..]&) -> bool {
-    var ca_t0: i64 = 0; var ca_t1: i64 = 0;
+    var ca_t0:  i64     = 0; var ca_t1: i64 = 0;
     var ca_sig: u8[>..] = []; var ca_pub: u8[>..] = []; var ca_ser: u8[>..] = [];
-    var ca_cn: u8[>..] = []; var ca_org: u8[>..] = [];
+    var ca_cn:  u8[>..] = []; var ca_org: u8[>..] = [];
     if !x509_parse_p256(ca_der, ca_t0, ca_t1, ca_sig, ca_pub, ca_ser, ca_cn, ca_org) { return false; }
 
-    var lf_t0: i64 = 0; var lf_t1: i64 = 0;
+    var lf_t0:  i64     = 0; var lf_t1: i64 = 0;
     var lf_sig: u8[>..] = []; var lf_ser: u8[>..] = [];
     if !x509_parse_p256(leaf_der, lf_t0, lf_t1, lf_sig, leaf_pub_out, lf_ser, cn_out, org_out) { return false; }
 
@@ -1267,7 +1267,7 @@ async fn receive_record_async(fd: i64, wire: u8[>..]&, timeout_ms: i32) -> bool 
 }
 
 async fn send_async(fd: i64, channel: Channel&, data: const u8[:], timeout_ms: i32) -> bool {
-    var off: i64 = 0;
+    var off:    i64     = 0;
     var packet: u8[>..] = [];
     while off < data.len {
         let chunk = if data.len - off > 16384 { 16384 } else { data.len - off };
@@ -1423,8 +1423,8 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
     }
     if ch_msg.len != ch_total { return false; }
 
-    var sid: u8[>..] = [];
-    var peer_pub: u8[32] = [0; 32];
+    var sid:      u8[>..] = [];
+    var peer_pub: u8[32]  = [0; 32];
     var want_http11 = false;
     if !parse_client_hello(ch_msg[..], sid, peer_pub[..], want_http11) { return false; }
 
@@ -1433,7 +1433,7 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
     var base9: u8[32] = [0; 32];
     base9[0] = 9;
     var srv_pub: u8[32] = [0; 32];
-    var shared: u8[32] = [0; 32];
+    var shared:  u8[32] = [0; 32];
     if !x25519(ent[32..], base9[..], srv_pub[..]) || !x25519(ent[32..], peer_pub[..], shared[..]) { return false; }
 
     // Build ServerHello
@@ -1557,11 +1557,11 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
 
     // Read Client Handshake Flight (optional Certificate + CertificateVerify + Finished)
     var cplain: u8[>..] = [];
-    var cpos: i64 = 0;
+    var cpos:   i64     = 0;
     var got_cert = !want_mtls;
     var got_cv = true;
-    var cli_pub: u8[>..] = [];
-    var cand_cn: u8[>..] = [];
+    var cli_pub:  u8[>..] = [];
+    var cand_cn:  u8[>..] = [];
     var cand_org: u8[>..] = [];
     var mtls_ok = false;
 
@@ -1670,8 +1670,8 @@ fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], 
     if fd <= 0 || !random_bytes(ent[..]) { return false; }
     var base9: u8[32] = [0; 32];
     base9[0] = 9;
-    var cli_pub: u8[32] = [0; 32];
-    var hello: u8[>..] = [];
+    var cli_pub: u8[32]  = [0; 32];
+    var hello:   u8[>..] = [];
     if !x25519(ent[32..], base9[..], cli_pub[..]) || !client_hello(host, ent[..32], cli_pub[..], hello, false) { return false; }
 
     var pkt: u8[>..] = [];
@@ -1704,7 +1704,7 @@ fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], 
     install(hs_tx, c_hs[..]);
 
     var plain: u8[>..] = [];
-    var pos: i64 = 0;
+    var pos:   i64     = 0;
     var got_ee = false;
     var got_cert = false;
     var got_cv = false;
