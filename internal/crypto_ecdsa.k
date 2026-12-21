@@ -6,17 +6,74 @@ import .digest_sha2;
 struct Point { x: modular::Num = modular::Num { .. }, y: modular::Num = modular::Num { .. }, z: modular::Num = modular::Num { .. } }
 struct PublicKey { point: Point = Point { .. }, active: bool = false }
 fn ecdsa_diagnostic(rc: i64) -> const u8[:] { if rc == 0 { return "ok"; } if rc == 1 { return "invalid P-256 public key"; } if rc == 2 { return "unsupported algorithm"; } if rc == 3 { return "invalid signature encoding"; } return "signature mismatch"; }
-fn prime() -> modular::Field { return modular::field("\xff\xff\xff\xff\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"); }
-fn order() -> modular::Field { return modular::field("\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51"); }
+fn prime() -> modular::Field {
+    var m = modular::Num { .. };
+    m.w[0] = 0xffffffff;
+    m.w[1] = 0xffffffff;
+    m.w[2] = 0xffffffff;
+    m.w[3] = 0x00000000;
+    m.w[4] = 0x00000000;
+    m.w[5] = 0x00000000;
+    m.w[6] = 0x00000001;
+    m.w[7] = 0xffffffff;
+    var one = modular::Num { .. };
+    one.w[0] = 0x00000001;
+    one.w[1] = 0x00000000;
+    one.w[2] = 0x00000000;
+    one.w[3] = 0xffffffff;
+    one.w[4] = 0xffffffff;
+    one.w[5] = 0xffffffff;
+    one.w[6] = 0xfffffffe;
+    one.w[7] = 0x00000000;
+    return modular::Field { n: 8, modulus: m, inv: 0x00000001, one: one };
+}
+fn order() -> modular::Field {
+    var m = modular::Num { .. };
+    m.w[0] = 0xfc632551;
+    m.w[1] = 0xf3b9cac2;
+    m.w[2] = 0xa7179e84;
+    m.w[3] = 0xbce6faad;
+    m.w[4] = 0xffffffff;
+    m.w[5] = 0xffffffff;
+    m.w[6] = 0x00000000;
+    m.w[7] = 0xffffffff;
+    var one = modular::Num { .. };
+    one.w[0] = 0x039cdaaf;
+    one.w[1] = 0x0c46353d;
+    one.w[2] = 0x58e8617b;
+    one.w[3] = 0x43190552;
+    one.w[4] = 0x00000000;
+    one.w[5] = 0x00000000;
+    one.w[6] = 0xffffffff;
+    one.w[7] = 0x00000000;
+    return modular::Field { n: 8, modulus: m, inv: 0xee00bc4f, one: one };
+}
 fn base(f: const modular::Field&) -> Point {
-    return Point { x: modular::enter(f, modular::load("\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96")), y: modular::enter(f, modular::load("\x4f\xe3\x42\xe2\xfe\x1a\x7f\x9b\x8e\xe7\xeb\x4a\x7c\x0f\x9e\x16\x2b\xce\x33\x57\x6b\x31\x5e\xce\xcb\xb6\x40\x68\x37\xbf\x51\xf5")), z: f.one };
+    var x = modular::Num { .. };
+    x.w[0] = 0x18a9143c;
+    x.w[1] = 0x79e730d4;
+    x.w[2] = 0x5fedb601;
+    x.w[3] = 0x75ba95fc;
+    x.w[4] = 0x77622510;
+    x.w[5] = 0x79fb732b;
+    x.w[6] = 0xa53755c6;
+    x.w[7] = 0x18905f76;
+    var y = modular::Num { .. };
+    y.w[0] = 0xce95560a;
+    y.w[1] = 0xddf25357;
+    y.w[2] = 0xba19e45c;
+    y.w[3] = 0x8b4ab8e4;
+    y.w[4] = 0xdd21f325;
+    y.w[5] = 0xd2e88688;
+    y.w[6] = 0x25885d85;
+    y.w[7] = 0x8571ff18;
+    return Point { x: x, y: y, z: f.one };
 }
 fn twice(f: const modular::Field&, a: modular::Num) -> modular::Num { return modular::add(f, a, a); }
 fn square(f: const modular::Field&, a: modular::Num) -> modular::Num { return modular::mul(f, a, a); }
 fn inverse(f: const modular::Field&, a: modular::Num) -> modular::Num {
     let exp = modular::sub_raw(f.modulus, modular::small(2), 8); return modular::power(f, a, exp, 256);
 }
-// Jacobian point doubling for a = -3.
 fn double_point(f: const modular::Field&, p: Point) -> Point {
     if modular::zero(p.z, 8) || modular::zero(p.y, 8) { return Point { .. }; }
     let delta = square(f, p.z); let gamma = square(f, p.y); let beta = modular::mul(f, p.x, gamma);
@@ -27,7 +84,6 @@ fn double_point(f: const modular::Field&, p: Point) -> Point {
     let y = modular::sub(f, modular::mul(f, alpha, modular::sub(f, four, x)), twice(f, twice(f, twice(f, square(f, gamma)))));
     return Point { x: x, y: y, z: z };
 }
-// The second operand has affine coordinates (z = 1).
 fn plus(f: const modular::Field&, p: Point, q: Point) -> Point {
     if modular::zero(p.z, 8) { return q; }
     let zz = square(f, p.z);
@@ -42,30 +98,43 @@ fn plus(f: const modular::Field&, p: Point, q: Point) -> Point {
 fn release(key: PublicKey&) { key = PublicKey { .. }; }
 fn init(key: PublicKey&, encoded: const u8[:]) -> i64 {
     if encoded.len != 65 || encoded[0] != 4 { return 1; }
-    let f = prime(); let x = modular::load(encoded[1..33]); let y = modular::load(encoded[33..]);
+    let f = prime(); let x = modular::load(encoded[1..33]); let y = modular::load(encoded[33..65]);
     if modular::cmp(x, f.modulus, 8) >= 0 || modular::cmp(y, f.modulus, 8) >= 0 { return 1; }
-    let a = modular::enter(f, x); let b = modular::enter(f, y); let coef = modular::enter(f, modular::load("\x5a\xc6\x35\xd8\xaa\x3a\x93\xe7\xb3\xeb\xbd\x55\x76\x98\x86\xbc\x65\x1d\x06\xb0\xcc\x53\xb0\xf6\x3b\xce\x3c\x3e\x27\xd2\x60\x4b"));
+    let a = modular::enter(f, x); let b = modular::enter(f, y);
+    var coef = modular::Num { .. };
+    coef.w[0] = 0x29c4bddf;
+    coef.w[1] = 0xd89cdf62;
+    coef.w[2] = 0x78843090;
+    coef.w[3] = 0xacf005cd;
+    coef.w[4] = 0xf7212ed6;
+    coef.w[5] = 0xe5a220ab;
+    coef.w[6] = 0x04874834;
+    coef.w[7] = 0xdc30061d;
     let cube = modular::mul(f, square(f, a), a); let rhs = modular::add(f, modular::sub(f, cube, modular::add(f, twice(f, a), a)), coef);
     if modular::cmp(square(f, b), rhs, 8) != 0 { return 1; }
     key = PublicKey { point: Point { x: a, y: b, z: f.one }, active: true }; return 0;
 }
 fn integer(s: const u8[:], p: i64&, value: modular::Num&) -> bool {
-    if s.len - p < 3 || s[p] != 2 { return false; } let size = s[p + 1] as i64; p += 2;
-    if size < 1 || size > 33 || size > s.len - p || s[p] >= 128 { return false; }
-    let end = p + size; if s[p] == 0 && size > 1 { if s[p + 1] < 128 { return false; } p += 1; }
-    if end - p > 32 { return false; } value = modular::load(s[p..end]); p = end; return true;
+    let slen = s.len;
+    if p < 0 || slen - p < 3 || s[p] != 2 { return false; }
+    let size = s[p + 1] as i64; p += 2;
+    if size < 1 || size > 33 || size > slen - p || s[p] >= 128 { return false; }
+    let end = p + size;
+    if s[p] == 0 && size > 1 { if s[p + 1] < 128 { return false; } p += 1; }
+    if end - p > 32 { return false; }
+    value = modular::load(s[p..end]); p = end; return true;
 }
 fn verify_ecdsa(key: const PublicKey&, algorithm: const u8[:], message: const u8[:], signature: const u8[:]) -> i64 {
     if !key.active { return 1; }
     var r = modular::Num { .. }; var s = modular::Num { .. };
     if algorithm == "ES256" {
-        if signature.len != 64 { return 3; } r = modular::load(signature[0..32]); s = modular::load(signature[32..]);
+        if signature.len != 64 { return 3; } r = modular::load(signature[0..32]); s = modular::load(signature[32..64]);
     } else if algorithm == "ECDSA-P256-SHA256-DER" {
         if signature.len < 8 || signature.len > 72 || signature[0] != 48 || signature[1] != signature.len - 2 { return 3; }
         var p = 2; if !integer(signature, p, r) || !integer(signature, p, s) || p != signature.len { return 3; }
     } else { return 2; }
     let n = order(); if modular::zero(r, 8) || modular::zero(s, 8) || modular::cmp(r, n.modulus, 8) >= 0 || modular::cmp(s, n.modulus, 8) >= 0 { return 3; }
-    let hash = digest_sha2::sha256(message); var z = modular::load(hash);
+    let hash = digest_sha2::sha256(message); var z = modular::load(hash[..]);
     if modular::cmp(z, n.modulus, 8) >= 0 { z = modular::sub_raw(z, n.modulus, 8); }
     let w = inverse(n, modular::enter(n, s)); let a = modular::mul(n, w, z); let b = modular::mul(n, w, r);
     let f = prime(); let g = base(f); var sum = Point { .. };
@@ -77,20 +146,13 @@ fn verify_ecdsa(key: const PublicKey&, algorithm: const u8[:], message: const u8
     if modular::cmp(x, n.modulus, 8) >= 0 { x = modular::sub_raw(x, n.modulus, 8); }
     return if modular::cmp(x, r, 8) == 0 { 0 } else { 4 };
 }
-
-// RFC 6979 section 3.2 with qlen = hlen = 256.
 fn mac256(key: const u8[:], data: const u8[:]) -> u8[32] {
     assert(key.len == 32);
-    var inner: u8[64] = [54; 64];
-    var outer: u8[64] = [92; 64];
+    var inner: u8[64] = [54; 64]; var outer: u8[64] = [92; 64];
     for i in 32 { inner[i] ^= key[i]; outer[i] ^= key[i]; }
-    var h = digest_sha2::sha256_init();
-    digest_sha2::sha256_update(h, inner);
-    digest_sha2::sha256_update(h, data);
+    var h = digest_sha2::sha256_init(); digest_sha2::sha256_update(h, inner[..]); digest_sha2::sha256_update(h, data);
     let mid = digest_sha2::sha256_final(h);
-    var g = digest_sha2::sha256_init();
-    digest_sha2::sha256_update(g, outer);
-    digest_sha2::sha256_update(g, mid);
+    var g = digest_sha2::sha256_init(); digest_sha2::sha256_update(g, outer[..]); digest_sha2::sha256_update(g, mid[..]);
     return digest_sha2::sha256_final(g);
 }
 fn reduce_order(n: const modular::Field&, x: modular::Num) -> modular::Num {
@@ -98,16 +160,13 @@ fn reduce_order(n: const modular::Field&, x: modular::Num) -> modular::Num {
     return x;
 }
 fn select_num(a: modular::Num, b: modular::Num, mask: u64) -> modular::Num {
-    var out = a;
-    for i in 8 { out.w[i] ^= (a.w[i] ^ b.w[i]) & mask; }
-    return out;
+    var out = a; for i in 8 { out.w[i] ^= (a.w[i] ^ b.w[i]) & mask; } return out;
 }
 fn times_base(f: const modular::Field&, scalar: modular::Num) -> Point {
-    let generator = base(f);
-    var p = Point { .. };
+    let generator = base(f); var p = Point { .. };
     for j in 256 {
         let bit = 255 - j;
-        let mask = ((scalar.w[bit / 32] >> (bit % 32)) & 1) * modular::MASK;
+        let mask = ((scalar.w[(bit >> 5) & 7] >> (bit & 31)) & 1) * modular::MASK;
         let doubled = double_point(f, p);
         let added = plus(f, doubled, generator);
         p = Point { select_num(doubled.x, added.x, mask), select_num(doubled.y, added.y, mask), select_num(doubled.z, added.z, mask) };
@@ -115,46 +174,35 @@ fn times_base(f: const modular::Field&, scalar: modular::Num) -> Point {
     return p;
 }
 fn der_int(bytes: const u8[:], out: u8[>..]&) {
-    var first = 0;
-    while first + 1 < bytes.len && bytes[first] == 0 { first += 1; }
-    let padded = bytes[first] >= 128;
+    var first = 0; let blen = bytes.len;
+    while first >= 0 && first + 1 < blen && bytes[first] == 0 { first += 1; }
+    let padded = first >= 0 && first < blen && bytes[first] >= 128;
     out.push(2);
-    out.push((bytes.len - first + (if padded { 1 } else { 0 })) as u8);
+    out.push((blen - first + (if padded { 1 } else { 0 })) as! u8);
     if padded { out.push(0); }
-    out.append(bytes[first..]);
+    if first >= 0 && first <= blen { out.append(bytes[first..blen]); }
 }
 fn sign_p256(secret: const u8[:], point: const u8[:], message: const u8[:], out: u8[>..]&) -> bool {
     return sign_p256_drbg(secret, point, message, 0, out);
 }
 fn sign_p256_drbg(secret: const u8[:], point: const u8[:], message: const u8[:], skip: i64, out: u8[>..]&) -> bool {
     if secret.len != 32 || point.len != 65 { return false; }
-    let n = order();
-    let d = modular::load(secret);
+    let n = order(); let d = modular::load(secret);
     if modular::zero(d, 8) || modular::cmp(d, n.modulus, 8) >= 0 { return false; }
-    var key = PublicKey { .. };
-    if init(key, point) != 0 { return false; }
-    let f = prime();
-    let pub = times_base(f, d);
-    let zz = square(f, pub.z);
-    let px = modular::mul(f, key.point.x, zz);
-    let py = modular::mul(f, key.point.y, modular::mul(f, zz, pub.z));
+    var key = PublicKey { .. }; if init(key, point) != 0 { return false; }
+    let f = prime(); let pub = times_base(f, d);
+    let zz = square(f, pub.z); let px = modular::mul(f, key.point.x, zz); let py = modular::mul(f, key.point.y, modular::mul(f, zz, pub.z));
     if modular::cmp(pub.x, px, 8) != 0 || modular::cmp(pub.y, py, 8) != 0 { return false; }
-    let digest = digest_sha2::sha256(message);
-    let z = reduce_order(n, modular::load(digest));
-    var input: u8[97] = [0; 97];
-    modular::store(z, input[65..]);
-    var v: u8[32] = [1; 32];
-    var k: u8[32] = [0; 32];
+    let digest = digest_sha2::sha256(message); let z = reduce_order(n, modular::load(digest[..]));
+    var input: u8[97] = [0; 97]; modular::store(z, input[65..97]);
+    var v:     u8[32] = [1; 32]; var k: u8[32] = [0; 32];
     for i in 32 { input[33 + i] = secret[i]; }
     for step in 2 {
         for i in 32 { input[i] = v[i]; }
-        input[32] = step as u8;
-        k = mac256(k, input);
-        v = mac256(k, v);
+        input[32] = step as! u8; k = mac256(k[..], input[..]); v = mac256(k[..], v[..]);
     }
     for attempt in 16 {
-        v = mac256(k, v);
-        let nonce = modular::load(v);
+        v = mac256(k[..], v[..]); let nonce = modular::load(v[..]);
         if attempt >= skip && !modular::zero(nonce, 8) && modular::cmp(nonce, n.modulus, 8) < 0 {
             let p = times_base(f, nonce);
             let x = modular::leave(f, modular::mul(f, p.x, inverse(f, square(f, p.z))));
@@ -162,46 +210,34 @@ fn sign_p256_drbg(secret: const u8[:], point: const u8[:], message: const u8[:],
             let rd = modular::mul(n, modular::enter(n, r), d);
             let s = modular::mul(n, inverse(n, modular::enter(n, nonce)), modular::add(n, z, rd));
             if !modular::zero(r, 8) && !modular::zero(s, 8) {
-                var bytes: u8[32] = [0; 32];
-                var body = str("");
-                modular::store(r, bytes);
-                der_int(bytes, body);
-                modular::store(s, bytes);
-                der_int(bytes, body);
-                var sig = str("");
-                sig.push(48); sig.push(body.len as u8); sig.append(body);
+                var bytes: u8[32] = [0; 32]; var body = str("");
+                modular::store(r, bytes[..]); der_int(bytes[..], body);
+                modular::store(s, bytes[..]); der_int(bytes[..], body);
+                var sig = str(""); sig.push(48); sig.push(body.len as! u8); sig.append(body);
                 if verify_ecdsa(key, "ECDSA-P256-SHA256-DER", message, sig) != 0 { return false; }
-                out.append(sig);
-                return true;
+                out.append(sig); return true;
             }
         }
         for i in 32 { input[i] = v[i]; }
-        input[32] = 0;
-        k = mac256(k, input[..33]);
-        v = mac256(k, v);
+        input[32] = 0; k = mac256(k[..], input[..33]); v = mac256(k[..], v[..]);
     }
     return false;
 }
-
-// RFC 5915, namedCurve secp256r1 with uncompressed publicKey.
 fn encode_sec1(scalar: const u8[:], out: u8[:]) -> bool {
     if scalar.len != 32 || out.len != 121 { return false; }
-    let d = modular::load(scalar);
-    let n = order();
+    let d = modular::load(scalar); let n = order();
     if modular::zero(d, 8) || modular::cmp(d, n.modulus, 8) >= 0 { return false; }
-    let f = prime();
-    let p = times_base(f, d);
+    let f = prime(); let p = times_base(f, d);
     if modular::zero(p.z, 8) { return false; }
-    let inv = inverse(f, p.z);
-    let zz = square(f, inv);
+    let inv = inverse(f, p.z); let zz = square(f, inv);
     let x = modular::leave(f, modular::mul(f, p.x, zz));
     let y = modular::leave(f, modular::mul(f, p.y, modular::mul(f, zz, inv)));
     var result: u8[121] = [0; 121];
-    let prefix = "\x30\x77\x02\x01\x01\x04\x20";
-    let curve = "\xa0\x0a\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\xa1\x44\x03\x42\x00\x04";
-    for i in prefix.len { result[i] = prefix[i]; }
+    let prefix: u8[7]  = [0x30, 0x77, 0x02, 0x01, 0x01, 0x04, 0x20];
+    let curve:  u8[18] = [0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0xa1, 0x44, 0x03, 0x42, 0x00, 0x04];
+    for i in 7 { result[i] = prefix[i]; }
     for i in 32 { result[7 + i] = scalar[i]; }
-    for i in curve.len { result[39 + i] = curve[i]; }
+    for i in 18 { result[39 + i] = curve[i]; }
     modular::store(x, result[57..89]);
     modular::store(y, result[89..121]);
     for i in 121 { out[i] = result[i]; }

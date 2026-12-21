@@ -12,10 +12,10 @@ let K512: u64[80] = [
     0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
     0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
     0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
-    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0xfc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
     0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
     0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
-    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x6ca6351e003826f, 0x142929670a0e6e70,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
     0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
     0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
     0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
@@ -25,99 +25,358 @@ let K512: u64[80] = [
     0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
     0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
     0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
-    0x6f067aa72176fba, 0xa637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
     0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
     0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817];
+
+inline fn ld_be64(b: const u8[:], o: i64) -> u64 {
+    return ((b[o] as u64) << 56) | ((b[o + 1] as u64) << 48) | ((b[o + 2] as u64) << 40) | ((b[o + 3] as u64) << 32)
+         | ((b[o + 4] as u64) << 24) | ((b[o + 5] as u64) << 16) | ((b[o + 6] as u64) << 8) | (b[o + 7] as u64);
+}
+
+inline fn sha512_block(h: u64[8]&, blk_in: const u8[:]) {
+    let blk = blk_in[0..128];
+    var w: u64[80] = [0; 80];
+    for i in 16 { w[i] = ld_be64(blk, i * 8); }
+    for i in 16..80 {
+        let x = w[i - 15]; let y = w[i - 2];
+        w[i] = w[i - 16] + (rotr(x, 1) ^ rotr(x, 8) ^ (x >> 7)) + w[i - 7] + (rotr(y, 19) ^ rotr(y, 61) ^ (y >> 6));
+    }
+    var a = h[0]; var b = h[1]; var c = h[2]; var d = h[3];
+    var e = h[4]; var f = h[5]; var g = h[6]; var hh = h[7];
+    for i in 80 {
+        let t = hh + (rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)) + ((e & f) ^ ((~e) & g)) + K512[i] + w[i];
+        let u = (rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39)) + ((a & b) ^ (a & c) ^ (b & c));
+        hh = g; g = f; f = e; e = d + t; d = c; c = b; b = a; a = t + u;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
 fn sha512(data: const u8[:]) -> u8[64] {
     var h: u64[8] = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179];
-    var msg = str(data); msg.push(128); while msg.len % 128 != 120 { msg.push(0); }
-    for j in 8 { msg.push(((data.len * 8) >> (8 * (7 - j))) as! u8); }
-    for chunk in msg.len / 128 {
-        var w: u64[80] = [0; 80]; for i in 128 { w[i / 8] = (w[i / 8] << 8) | msg[chunk * 128 + i]; }
-        for i in 16..80 { let x = w[i - 15]; let y = w[i - 2];
-            w[i] = w[i - 16] + (rotr(x, 1) ^ rotr(x, 8) ^ (x >> 7)) + w[i - 7] + (rotr(y, 19) ^ rotr(y, 61) ^ (y >> 6)); }
-        var v = h;
-        for i in 80 {
-            let e = v[4]; let a = v[0];
-            let t = v[7] + (rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)) + ((e & v[5]) ^ ((~e) & v[6])) + K512[i] + w[i];
-            let u = (rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39)) + ((a & v[1]) ^ (a & v[2]) ^ (v[1] & v[2]));
-            for j in 7 { v[7 - j] = v[6 - j]; } v[4] += t; v[0] = t + u; }
-        for i in 8 { h[i] += v[i]; } }
-    var out: u8[64] = [0; 64]; for i in 64 { out[i] = (h[i / 8] >> (8 * (7 - i % 8))) as! u8; } return out;
+    var pos: i64 = 0;
+    let n = data.len;
+    while pos >= 0 && pos + 128 <= n { sha512_block(h, data[pos..pos + 128]); pos += 128; }
+    var buf: u8[128] = [0; 128];
+    let rem = n - pos;
+    if pos >= 0 && pos < n {
+        let src = data[pos..n];
+        for i in rem { buf[i & 127] = src[i]; }
+    }
+    buf[rem & 127] = 128;
+    if rem >= 112 {
+        sha512_block(h, buf[..]);
+        for i in 128 { buf[i] = 0; }
+    }
+    let bits = (n as u64) << 3;
+    for j in 8 { buf[120 + j] = ((bits >> ((7 - j) << 3)) & 255) as! u8; }
+    sha512_block(h, buf[..]);
+    var out: u8[64] = [0; 64];
+    for i in 8 {
+        let v = h[i];
+        out[i * 8] = (v >> 56) as! u8; out[i * 8 + 1] = ((v >> 48) & 255) as! u8;
+        out[i * 8 + 2] = ((v >> 40) & 255) as! u8; out[i * 8 + 3] = ((v >> 32) & 255) as! u8;
+        out[i * 8 + 4] = ((v >> 24) & 255) as! u8; out[i * 8 + 5] = ((v >> 16) & 255) as! u8;
+        out[i * 8 + 6] = ((v >> 8) & 255) as! u8; out[i * 8 + 7] = (v & 255) as! u8;
+    }
+    return out;
 }
 
-// Edwards25519 in extended coordinates, radix 2^15.
-struct Field { a: i64[17] = [0; 17] }
+struct Field { a: i64[10] = [0; 10] }
 struct Point { x: Field, y: Field, z: Field, t: Field }
 let ZERO = Field { .. };
-let ONE = Field { [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
-let D = Field { [30883, 9906, 14120, 12122, 2743, 10299, 4944, 14341, 6144, 29649, 26077, 14851, 14540, 32718, 2779, 13943, 20995] };
-let SQRT_M1 = Field { [8368, 5149, 27805, 10096, 18316, 9724, 427, 8588, 10031, 30639, 25847, 26628, 12980, 15329, 5104, 4672, 11139] };
+let ONE = Field { a: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+let D = Field { a: [56195235, 13857412, 51736253, 6949390, 114729, 24766616, 60832955, 30306712, 48412415, 21499315] };
+let D2 = Field { a: [45281625, 27714825, 36363642, 13898781, 229458, 15978800, 54557047, 27058993, 29715967, 9444199] };
+let SQRT_M1 = Field { a: [34513072, 25610706, 9377949, 3500415, 12389472, 33281959, 41962654, 31548777, 326685, 11406482] };
+let BASE_PT = Point {
+    x: Field { a: [52811034, 25909283, 16144682, 17082669, 27570973, 30858332, 40966398, 8378388, 20764389, 8758491] },
+    y: Field { a: [40265304, 26843545, 13421772, 20132659, 26843545, 6710886, 53687091, 13421772, 40265318, 26843545] },
+    z: Field { a: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    t: Field { a: [28827043, 27438313, 39759291, 244362, 8635006, 11264893, 19351346, 13413597, 16611511, 27139452] },
+};
 let ORDER: u8[32] = [237, 211, 245, 92, 26, 99, 18, 88, 214, 156, 247, 162, 222, 249, 222, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16];
-let BASE:  u8[32] = [88, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102];
-fn reduce_field(v: Field) -> Field {
-    var b = v;
-    for pass in 3 {
-        for i in 16 { b.a[i + 1] += b.a[i] >> 15; b.a[i] &= 32767; }
-        b.a[0] += 19 * (b.a[16] >> 15); b.a[16] &= 32767; }
-    var high = b.a[0] >= 32749; for j in 1..17 { if b.a[j] != 32767 { high = false; } }
-    if high { let n = b.a[0] - 32749; b = ZERO; b.a[0] = n; }
-    return b;
+
+inline fn fe_carry(
+    h0_in: i64, h1_in: i64, h2_in: i64, h3_in: i64, h4_in: i64,
+    h5_in: i64, h6_in: i64, h7_in: i64, h8_in: i64, h9_in: i64,
+) -> Field {
+    var h0 = h0_in; var h1 = h1_in; var h2 = h2_in; var h3 = h3_in; var h4 = h4_in;
+    var h5 = h5_in; var h6 = h6_in; var h7 = h7_in; var h8 = h8_in; var h9 = h9_in;
+    var c: i64 = 0;
+    c = (h0 + (1 << 25)) >> 26; h1 += c; h0 -= c << 26;
+    c = (h4 + (1 << 25)) >> 26; h5 += c; h4 -= c << 26;
+    c = (h1 + (1 << 24)) >> 25; h2 += c; h1 -= c << 25;
+    c = (h5 + (1 << 24)) >> 25; h6 += c; h5 -= c << 25;
+    c = (h2 + (1 << 25)) >> 26; h3 += c; h2 -= c << 26;
+    c = (h6 + (1 << 25)) >> 26; h7 += c; h6 -= c << 26;
+    c = (h3 + (1 << 24)) >> 25; h4 += c; h3 -= c << 25;
+    c = (h7 + (1 << 24)) >> 25; h8 += c; h7 -= c << 25;
+    c = (h4 + (1 << 25)) >> 26; h5 += c; h4 -= c << 26;
+    c = (h8 + (1 << 25)) >> 26; h9 += c; h8 -= c << 26;
+    c = (h9 + (1 << 24)) >> 25; h0 += c * 19; h9 -= c << 25;
+    c = (h0 + (1 << 25)) >> 26; h1 += c; h0 -= c << 26;
+    return Field { a: [h0, h1, h2, h3, h4, h5, h6, h7, h8, h9] };
 }
-fn plus(a: Field, b: Field) -> Field { var r = ZERO; for i in 17 { r.a[i] = a.a[i] + b.a[i]; } return reduce_field(r); }
-fn sub(a: Field, b: Field) -> Field { var r = ZERO; for i in 17 { r.a[i] = a.a[i] + 65534 - b.a[i]; } r.a[0] -= 36; return reduce_field(r); }
-fn mul(a: Field, b: Field) -> Field {
-    var r = ZERO; for i in 17 { for j in 17 { let k = i + j;
-        if k >= 17 { r.a[k - 17] += 19 * a.a[i] * b.a[j]; } else { r.a[k] += a.a[i] * b.a[j]; } } }
-    return reduce_field(r);
+
+inline fn fe_canonical(v: Field) -> Field {
+    let t = fe_carry(v.a[0], v.a[1], v.a[2], v.a[3], v.a[4], v.a[5], v.a[6], v.a[7], v.a[8], v.a[9]);
+    var h0 = t.a[0]; var h1 = t.a[1]; var h2 = t.a[2]; var h3 = t.a[3]; var h4 = t.a[4];
+    var h5 = t.a[5]; var h6 = t.a[6]; var h7 = t.a[7]; var h8 = t.a[8]; var h9 = t.a[9];
+    var q = (19 * h9 + (1 << 24)) >> 25;
+    q = (h0 + q) >> 26; q = (h1 + q) >> 25; q = (h2 + q) >> 26; q = (h3 + q) >> 25;
+    q = (h4 + q) >> 26; q = (h5 + q) >> 25; q = (h6 + q) >> 26; q = (h7 + q) >> 25;
+    q = (h8 + q) >> 26; q = (h9 + q) >> 25;
+    h0 += 19 * q;
+    var c = h0 >> 26; h1 += c; h0 &= 0x3ffffff;
+    c = h1 >> 25; h2 += c; h1 &= 0x1ffffff;
+    c = h2 >> 26; h3 += c; h2 &= 0x3ffffff;
+    c = h3 >> 25; h4 += c; h3 &= 0x1ffffff;
+    c = h4 >> 26; h5 += c; h4 &= 0x3ffffff;
+    c = h5 >> 25; h6 += c; h5 &= 0x1ffffff;
+    c = h6 >> 26; h7 += c; h6 &= 0x3ffffff;
+    c = h7 >> 25; h8 += c; h7 &= 0x1ffffff;
+    c = h8 >> 26; h9 += c; h8 &= 0x3ffffff;
+    h9 &= 0x1ffffff;
+    var g0 = h0 + 19; c = g0 >> 26; g0 &= 0x3ffffff;
+    var g1 = h1 + c; c = g1 >> 25; g1 &= 0x1ffffff;
+    var g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffff;
+    var g3 = h3 + c; c = g3 >> 25; g3 &= 0x1ffffff;
+    var g4 = h4 + c; c = g4 >> 26; g4 &= 0x3ffffff;
+    var g5 = h5 + c; c = g5 >> 25; g5 &= 0x1ffffff;
+    var g6 = h6 + c; c = g6 >> 26; g6 &= 0x3ffffff;
+    var g7 = h7 + c; c = g7 >> 25; g7 &= 0x1ffffff;
+    var g8 = h8 + c; c = g8 >> 26; g8 &= 0x3ffffff;
+    let g9 = h9 + c;
+    if g9 >= (1 << 25) { return Field { a: [g0, g1, g2, g3, g4, g5, g6, g7, g8, g9 & 0x1ffffff] }; }
+    return Field { a: [h0, h1, h2, h3, h4, h5, h6, h7, h8, h9] };
 }
-fn equal(a: Field, b: Field) -> bool { for i in 17 { if a.a[i] != b.a[i] { return false; } } return true; }
-fn power(x: Field, exponent: const u8[:]) -> Field {
-    var r = ONE; for i in 255 { let k = 254 - i; r = mul(r, r);
-        if ((exponent[k / 8] >> (k % 8)) & 1) != 0 { r = mul(r, x); } } return r;
+
+inline fn plus(a: Field, b: Field) -> Field {
+    return Field { a: [
+        a.a[0] + b.a[0], a.a[1] + b.a[1], a.a[2] + b.a[2], a.a[3] + b.a[3], a.a[4] + b.a[4],
+        a.a[5] + b.a[5], a.a[6] + b.a[6], a.a[7] + b.a[7], a.a[8] + b.a[8], a.a[9] + b.a[9],
+    ] };
 }
-fn identity() -> Point { return Point { ZERO, ONE, ONE, ZERO }; }
+
+inline fn sub(a: Field, b: Field) -> Field {
+    return Field { a: [
+        a.a[0] - b.a[0], a.a[1] - b.a[1], a.a[2] - b.a[2], a.a[3] - b.a[3], a.a[4] - b.a[4],
+        a.a[5] - b.a[5], a.a[6] - b.a[6], a.a[7] - b.a[7], a.a[8] - b.a[8], a.a[9] - b.a[9],
+    ] };
+}
+
+inline fn mul(a: Field, b: Field) -> Field {
+    let f0 = a.a[0]; let f1 = a.a[1]; let f2 = a.a[2]; let f3 = a.a[3]; let f4 = a.a[4];
+    let f5 = a.a[5]; let f6 = a.a[6]; let f7 = a.a[7]; let f8 = a.a[8]; let f9 = a.a[9];
+    let g0 = b.a[0]; let g1 = b.a[1]; let g2 = b.a[2]; let g3 = b.a[3]; let g4 = b.a[4];
+    let g5 = b.a[5]; let g6 = b.a[6]; let g7 = b.a[7]; let g8 = b.a[8]; let g9 = b.a[9];
+    let g1_19 = 19 * g1; let g2_19 = 19 * g2; let g3_19 = 19 * g3; let g4_19 = 19 * g4;
+    let g5_19 = 19 * g5; let g6_19 = 19 * g6; let g7_19 = 19 * g7; let g8_19 = 19 * g8; let g9_19 = 19 * g9;
+    let f1_2 = 2 * f1; let f3_2 = 2 * f3; let f5_2 = 2 * f5; let f7_2 = 2 * f7; let f9_2 = 2 * f9;
+    let h0 = f0 * g0 + f1_2 * g9_19 + f2 * g8_19 + f3_2 * g7_19 + f4 * g6_19 + f5_2 * g5_19 + f6 * g4_19 + f7_2 * g3_19 + f8 * g2_19 + f9_2 * g1_19;
+    let h1 = f0 * g1 + f1 * g0 + f2 * g9_19 + f3 * g8_19 + f4 * g7_19 + f5 * g6_19 + f6 * g5_19 + f7 * g4_19 + f8 * g3_19 + f9 * g2_19;
+    let h2 = f0 * g2 + f1_2 * g1 + f2 * g0 + f3_2 * g9_19 + f4 * g8_19 + f5_2 * g7_19 + f6 * g6_19 + f7_2 * g5_19 + f8 * g4_19 + f9_2 * g3_19;
+    let h3 = f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * g9_19 + f5 * g8_19 + f6 * g7_19 + f7 * g6_19 + f8 * g5_19 + f9 * g4_19;
+    let h4 = f0 * g4 + f1_2 * g3 + f2 * g2 + f3_2 * g1 + f4 * g0 + f5_2 * g9_19 + f6 * g8_19 + f7_2 * g7_19 + f8 * g6_19 + f9_2 * g5_19;
+    let h5 = f0 * g5 + f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + f5 * g0 + f6 * g9_19 + f7 * g8_19 + f8 * g7_19 + f9 * g6_19;
+    let h6 = f0 * g6 + f1_2 * g5 + f2 * g4 + f3_2 * g3 + f4 * g2 + f5_2 * g1 + f6 * g0 + f7_2 * g9_19 + f8 * g8_19 + f9_2 * g7_19;
+    let h7 = f0 * g7 + f1 * g6 + f2 * g5 + f3 * g4 + f4 * g3 + f5 * g2 + f6 * g1 + f7 * g0 + f8 * g9_19 + f9 * g8_19;
+    let h8 = f0 * g8 + f1_2 * g7 + f2 * g6 + f3_2 * g5 + f4 * g4 + f5_2 * g3 + f6 * g2 + f7_2 * g1 + f8 * g0 + f9_2 * g9_19;
+    let h9 = f0 * g9 + f1 * g8 + f2 * g7 + f3 * g6 + f4 * g5 + f5 * g4 + f6 * g3 + f7 * g2 + f8 * g1 + f9 * g0;
+    return fe_carry(h0, h1, h2, h3, h4, h5, h6, h7, h8, h9);
+}
+
+inline fn sq(a: Field) -> Field {
+    let f0 = a.a[0]; let f1 = a.a[1]; let f2 = a.a[2]; let f3 = a.a[3]; let f4 = a.a[4];
+    let f5 = a.a[5]; let f6 = a.a[6]; let f7 = a.a[7]; let f8 = a.a[8]; let f9 = a.a[9];
+    let f0_2 = 2 * f0; let f1_2 = 2 * f1; let f2_2 = 2 * f2; let f3_2 = 2 * f3; let f4_2 = 2 * f4;
+    let f5_2 = 2 * f5; let f6_2 = 2 * f6; let f7_2 = 2 * f7;
+    let f5_38 = 38 * f5; let f6_19 = 19 * f6; let f7_38 = 38 * f7; let f8_19 = 19 * f8; let f9_38 = 38 * f9;
+    let h0 = f0 * f0 + f1_2 * f9_38 + f2_2 * f8_19 + f3_2 * f7_38 + f4_2 * f6_19 + f5 * f5_38;
+    let h1 = f0_2 * f1 + f2 * f9_38 + f3_2 * f8_19 + f4 * f7_38 + f5_2 * f6_19;
+    let h2 = f0_2 * f2 + f1_2 * f1 + f3_2 * f9_38 + f4_2 * f8_19 + f5_2 * f7_38 + f6 * f6_19;
+    let h3 = f0_2 * f3 + f1_2 * f2 + f4 * f9_38 + f5_2 * f8_19 + f6 * f7_38;
+    let h4 = f0_2 * f4 + f1_2 * f3_2 + f2 * f2 + f5_2 * f9_38 + f6_2 * f8_19 + f7 * f7_38;
+    let h5 = f0_2 * f5 + f1_2 * f4 + f2_2 * f3 + f6 * f9_38 + f7_2 * f8_19;
+    let h6 = f0_2 * f6 + f1_2 * f5_2 + f2_2 * f4 + f3_2 * f3 + f7_2 * f9_38 + f8 * f8_19;
+    let h7 = f0_2 * f7 + f1_2 * f6 + f2_2 * f5 + f3_2 * f4 + f8 * f9_38;
+    let h8 = f0_2 * f8 + f1_2 * f7_2 + f2_2 * f6 + f3_2 * f5_2 + f4 * f4 + f9 * f9_38;
+    let h9 = f0_2 * f9 + f1_2 * f8 + f2_2 * f7 + f3_2 * f6 + f4_2 * f5;
+    return fe_carry(h0, h1, h2, h3, h4, h5, h6, h7, h8, h9);
+}
+
+inline fn equal(a: Field, b: Field) -> bool {
+    let d = fe_canonical(sub(a, b));
+    var nz: i64 = 0; for i in 10 { nz |= d.a[i]; } return nz == 0;
+}
+
+fn pow22523(z: Field) -> Field {
+    var t0 = sq(z);
+    var t1 = sq(t0); t1 = sq(t1);
+    t1 = mul(z, t1);
+    t0 = mul(t0, t1);
+    t0 = sq(t0);
+    t0 = mul(t1, t0);
+    t1 = sq(t0); for i in 4 { t1 = sq(t1); }
+    t0 = mul(t1, t0);
+    t1 = sq(t0); for i in 9 { t1 = sq(t1); }
+    t1 = mul(t1, t0);
+    var t2 = sq(t1); for i in 19 { t2 = sq(t2); }
+    t1 = mul(t2, t1);
+    t1 = sq(t1); for i in 9 { t1 = sq(t1); }
+    t0 = mul(t1, t0);
+    t1 = sq(t0); for i in 49 { t1 = sq(t1); }
+    t1 = mul(t1, t0);
+    t2 = sq(t1); for i in 99 { t2 = sq(t2); }
+    t1 = mul(t2, t1);
+    t1 = sq(t1); for i in 49 { t1 = sq(t1); }
+    t0 = mul(t1, t0);
+    t0 = sq(t0); t0 = sq(t0);
+    return mul(t0, z);
+}
+
+inline fn identity() -> Point { return Point { ZERO, ONE, ONE, ZERO }; }
+
+inline fn ld_u64_le(b: const u8[:], o: i64) -> u64 {
+    return (b[o] as u64) | ((b[o + 1] as u64) << 8) | ((b[o + 2] as u64) << 16) | ((b[o + 3] as u64) << 24)
+         | ((b[o + 4] as u64) << 32) | ((b[o + 5] as u64) << 40) | ((b[o + 6] as u64) << 48) | ((b[o + 7] as u64) << 56);
+}
+
 fn unpack(s: const u8[:]) -> Point, bool {
     if s.len != 32 { return identity(), false; }
-    var y = ZERO; for j in 255 { y.a[j / 15] |= (((s[j / 8] as i64) >> (j % 8)) & 1) << (j % 15); }
-    if !equal(y, reduce_field(y)) { return identity(), false; }
-    let inv: u8[32] = [235, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]; let root: u8[32] = [254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 15];
-    let yy = mul(y, y); let xx = mul(sub(yy, ONE), power(plus(mul(D, yy), ONE), inv));
-    var x = power(xx, root); if !equal(mul(x, x), xx) { x = mul(x, SQRT_M1); }
-    let sign = s[31] >> 7;
-    if !equal(mul(x, x), xx) || (sign == 1 && equal(x, ZERO)) { return identity(), false; }
-    if (x.a[0] & 1) != sign { x = sub(ZERO, x); }
+    let b = s[0..32];
+    let q0 = ld_u64_le(b, 0); let q1 = ld_u64_le(b, 8); let q2 = ld_u64_le(b, 16);
+    let q3 = ld_u64_le(b, 24) & 0x7fffffffffffffff;
+    let y = Field { a: [
+        (q0 & 0x3ffffff) as i64,
+        ((q0 >> 26) & 0x1ffffff) as i64,
+        (((q0 >> 51) | (q1 << 13)) & 0x3ffffff) as i64,
+        ((q1 >> 13) & 0x1ffffff) as i64,
+        ((q1 >> 38) & 0x3ffffff) as i64,
+        (q2 & 0x1ffffff) as i64,
+        ((q2 >> 25) & 0x3ffffff) as i64,
+        (((q2 >> 51) | (q3 << 13)) & 0x1ffffff) as i64,
+        ((q3 >> 12) & 0x3ffffff) as i64,
+        ((q3 >> 38) & 0x1ffffff) as i64,
+    ] };
+    let yc = fe_canonical(y);
+    var bad_y = false; for i in 10 { if y.a[i] != yc.a[i] { bad_y = true; } }
+    if bad_y { return identity(), false; }
+    let yy = sq(y);
+    let u = sub(yy, ONE);
+    let v = plus(mul(D, yy), ONE);
+    let v3 = mul(sq(v), v);
+    let v7 = mul(sq(v3), v);
+    var x = mul(mul(u, v3), pow22523(mul(u, v7)));
+    let vx2 = mul(v, sq(x));
+    if !equal(vx2, u) { x = mul(x, SQRT_M1); }
+    let vx2b = mul(v, sq(x));
+    let sign = (b[31] >> 7) as i64;
+    let xc = fe_canonical(x);
+    if !equal(vx2b, u) || (sign == 1 && equal(xc, ZERO)) { return identity(), false; }
+    if (xc.a[0] & 1) != sign { x = sub(ZERO, xc); } else { x = xc; }
     return Point { x, y, ONE, mul(x, y) }, true;
 }
-fn add_point(p: Point, q: Point) -> Point {
+
+inline fn double_point(p: Point) -> Point {
+    let a = sq(p.x); let b = sq(p.y); let c = sq(p.z); let c2 = plus(c, c);
+    let d = sub(ZERO, a);
+    let e = sub(sub(sq(plus(p.x, p.y)), a), b);
+    let g = plus(d, b);
+    let f = sub(g, c2);
+    let h = sub(d, b);
+    return Point { mul(e, f), mul(g, h), mul(f, g), mul(e, h) };
+}
+
+inline fn add_point(p: Point, q: Point) -> Point {
     let a = mul(sub(p.y, p.x), sub(q.y, q.x)); let b = mul(plus(p.y, p.x), plus(q.y, q.x));
-    let c = mul(plus(D, D), mul(p.t, q.t)); let z = mul(p.z, q.z); let d = plus(z, z);
+    let c = mul(D2, mul(p.t, q.t)); let z = mul(p.z, q.z); let d = plus(z, z);
     let e = sub(b, a); let f = sub(d, c); let g = plus(d, c); let h = plus(b, a);
     return Point { mul(e, f), mul(g, h), mul(f, g), mul(e, h) };
 }
+
 fn scale(p: Point, s: const u8[:]) -> Point {
     var r = identity();
-    for j in s.len * 8 { let i = s.len * 8 - 1 - j; r = add_point(r, r);
-        if ((s[i / 8] >> (i % 8)) & 1) != 0 { r = add_point(r, p); } } return r;
+    var started = false;
+    var i = s.len;
+    while i > 0 {
+        i -= 1;
+        let byte = s[i];
+        var bit: i64 = 8;
+        while bit > 0 {
+            bit -= 1;
+            if started { r = double_point(r); }
+            if ((byte >> bit) & 1) != 0 {
+                if started { r = add_point(r, p); } else { r = p; started = true; }
+            }
+        }
+    }
+    return r;
 }
-fn same(p: Point, q: Point) -> bool {
+
+inline fn same(p: Point, q: Point) -> bool {
     return equal(mul(p.x, q.z), mul(p.z, q.x)) && equal(mul(p.y, q.z), mul(p.z, q.y));
 }
-fn canonical(s: const u8[:]) -> bool {
-    for j in 32 { let k = 31 - j; if s[k] != ORDER[k] { return s[k] < ORDER[k]; } } return false;
+
+inline fn canonical(s: const u8[:]) -> bool {
+    let b = s[0..32];
+    for j in 32 { let k = 31 - j; if b[k] != ORDER[k] { return b[k] < ORDER[k]; } } return false;
 }
+
 fn verify_signature(key: const u8[:], msg: const u8[:], sig: const u8[:]) -> bool {
     if sig.len != 64 || key.len != 32 || !canonical(sig[32..]) { return false; }
     let a, valid = unpack(key); if !valid || same(a, identity()) || !same(scale(a, ORDER), identity()) { return false; }
     let r, ok = unpack(sig[..32]); if !ok { return false; }
-    let base, good = unpack(BASE); if !good { return false; }
+    let base = BASE_PT;
     var input = str(sig[..32]); input.append(key); input.append(msg);
     let h = sha512(input);
     return same(scale(base, sig[32..]), add_point(r, scale(a, h)));
 }
 
-// Restricted DER decoder. Each child must fit entirely inside its parent.
+inline fn fe_from_bytes(b: const u8[:]) -> Field {
+    let q0 = ld_u64_le(b, 0); let q1 = ld_u64_le(b, 8); let q2 = ld_u64_le(b, 16);
+    let q3 = ld_u64_le(b, 24) & 0x7fffffffffffffff;
+    return Field { a: [
+        (q0 & 0x3ffffff) as i64,
+        ((q0 >> 26) & 0x1ffffff) as i64,
+        (((q0 >> 51) | (q1 << 13)) & 0x3ffffff) as i64,
+        ((q1 >> 13) & 0x1ffffff) as i64,
+        ((q1 >> 38) & 0x3ffffff) as i64,
+        (q2 & 0x1ffffff) as i64,
+        ((q2 >> 25) & 0x3ffffff) as i64,
+        (((q2 >> 51) | (q3 << 13)) & 0x1ffffff) as i64,
+        ((q3 >> 12) & 0x3ffffff) as i64,
+        ((q3 >> 38) & 0x1ffffff) as i64,
+    ] };
+}
+
+inline fn fe_to_bytes(v: Field) -> u8[32] {
+    let c = fe_canonical(v);
+    let q0 = (c.a[0] as u64) | ((c.a[1] as u64) << 26) | ((c.a[2] as u64) << 51);
+    let q1 = ((c.a[2] as u64) >> 13) | ((c.a[3] as u64) << 13) | ((c.a[4] as u64) << 38);
+    let q2 = (c.a[5] as u64) | ((c.a[6] as u64) << 25) | ((c.a[7] as u64) << 51);
+    let q3 = ((c.a[7] as u64) >> 13) | ((c.a[8] as u64) << 12) | ((c.a[9] as u64) << 38);
+    var out: u8[32] = [0; 32];
+    let qs: u64[4] = [q0, q1, q2, q3];
+    for i in 4 {
+        let w = qs[i];
+        out[i * 8] = (w & 255) as! u8; out[i * 8 + 1] = ((w >> 8) & 255) as! u8;
+        out[i * 8 + 2] = ((w >> 16) & 255) as! u8; out[i * 8 + 3] = ((w >> 24) & 255) as! u8;
+        out[i * 8 + 4] = ((w >> 32) & 255) as! u8; out[i * 8 + 5] = ((w >> 40) & 255) as! u8;
+        out[i * 8 + 6] = ((w >> 48) & 255) as! u8; out[i * 8 + 7] = (w >> 56) as! u8;
+    }
+    return out;
+}
+
+inline fn fe_inv(z: Field) -> Field {
+    let t = pow22523(z);
+    let t8 = sq(sq(sq(t)));
+    let z3 = mul(sq(z), z);
+    return mul(t8, z3);
+}
+
 struct Span { pos: i64 = 0, first: i64 = 0, end: i64 = 0 }
 fn tlv(s: const u8[:], parent: Span&, tag: u8, out: Span&) -> bool {
     let i = parent.pos; if i < 0 || parent.end > s.len || i + 2 > parent.end || s[i] != tag { return false; }
@@ -164,16 +423,7 @@ fn validate_chain(s: const u8[:], root_key: const u8[:], host: const u8[:], now:
     for i in 32 { out[i] = s[key.first + 1 + i]; } return true;
 }
 
-let SHA256_K: u32[64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
+let HEX_DIGITS: u8[16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102];
 
 struct Sha256 {
     h: u32[8] = [
@@ -185,255 +435,428 @@ struct Sha256 {
     total_bytes: u64    = 0,
 }
 
-fn sha256_init() -> Sha256 {
+inline fn sha256_init() -> Sha256 {
     return Sha256 { .. };
 }
 
-fn sha256_block(st: Sha256&, blk: const u8[:]) {
-    var w: u32[64] = [0; 64];
-    for i in 16 {
-        let j = i * 4;
-        w[i] = ((blk[j] as u32) << 24) | ((blk[j + 1] as u32) << 16) |
-               ((blk[j + 2] as u32) << 8) | blk[j + 3];
-    }
-    for i in 16..64 {
-        let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    var a = st.h[0];
-    var b = st.h[1];
-    var c = st.h[2];
-    var d = st.h[3];
-    var e = st.h[4];
-    var f = st.h[5];
-    var g = st.h[6];
-    var h = st.h[7];
-    for i in 64 {
-        let S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-        let ch = (e & f) ^ ((~e) & g);
-        let temp1 = h + S1 + ch + SHA256_K[i] + w[i];
-        let S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-        let maj = (a & b) ^ (a & c) ^ (b & c);
-        let temp2 = S0 + maj;
-        h = g;
-        g = f;
-        f = e;
-        e = d + temp1;
-        d = c;
-        c = b;
-        b = a;
-        a = temp1 + temp2;
-    }
-    st.h[0] = st.h[0] + a;
-    st.h[1] = st.h[1] + b;
-    st.h[2] = st.h[2] + c;
-    st.h[3] = st.h[3] + d;
-    st.h[4] = st.h[4] + e;
-    st.h[5] = st.h[5] + f;
-    st.h[6] = st.h[6] + g;
-    st.h[7] = st.h[7] + h;
+inline fn load_be32(b: const u8[:], o: i64) -> u32 {
+    return ((b[o] as u32) << 24) | ((b[o + 1] as u32) << 16) | ((b[o + 2] as u32) << 8) | (b[o + 3] as u32);
+}
+
+inline fn sha256_compress(st: Sha256&, blk: const u8[:]) {
+    let b0 = blk[0..64];
+    var w0:  u32 = load_be32(b0, 0);  var w1: u32 = load_be32(b0, 4);
+    var w2:  u32 = load_be32(b0, 8);  var w3: u32 = load_be32(b0, 12);
+    var w4:  u32 = load_be32(b0, 16); var w5: u32 = load_be32(b0, 20);
+    var w6:  u32 = load_be32(b0, 24); var w7: u32 = load_be32(b0, 28);
+    var w8:  u32 = load_be32(b0, 32); var w9: u32 = load_be32(b0, 36);
+    var w10: u32 = load_be32(b0, 40); var w11: u32 = load_be32(b0, 44);
+    var w12: u32 = load_be32(b0, 48); var w13: u32 = load_be32(b0, 52);
+    var w14: u32 = load_be32(b0, 56); var w15: u32 = load_be32(b0, 60);
+    var a:   u32 = st.h[0]; var b: u32 = st.h[1]; var c: u32 = st.h[2]; var d: u32 = st.h[3];
+    var e:   u32 = st.h[4]; var f: u32 = st.h[5]; var g: u32 = st.h[6]; var h: u32 = st.h[7];
+    var t1:  u32 = 0;
+    t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ ((~e) & g)) + 0x428a2f98 + w0; d += t1; h = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    t1 = g + (rotr(d, 6) ^ rotr(d, 11) ^ rotr(d, 25)) + ((d & e) ^ ((~d) & f)) + 0x71374491 + w1; c += t1; g = t1 + (rotr(h, 2) ^ rotr(h, 13) ^ rotr(h, 22)) + ((h & a) ^ (h & b) ^ (a & b));
+    t1 = f + (rotr(c, 6) ^ rotr(c, 11) ^ rotr(c, 25)) + ((c & d) ^ ((~c) & e)) + 0xb5c0fbcf + w2; b += t1; f = t1 + (rotr(g, 2) ^ rotr(g, 13) ^ rotr(g, 22)) + ((g & h) ^ (g & a) ^ (h & a));
+    t1 = e + (rotr(b, 6) ^ rotr(b, 11) ^ rotr(b, 25)) + ((b & c) ^ ((~b) & d)) + 0xe9b5dba5 + w3; a += t1; e = t1 + (rotr(f, 2) ^ rotr(f, 13) ^ rotr(f, 22)) + ((f & g) ^ (f & h) ^ (g & h));
+    t1 = d + (rotr(a, 6) ^ rotr(a, 11) ^ rotr(a, 25)) + ((a & b) ^ ((~a) & c)) + 0x3956c25b + w4; h += t1; d = t1 + (rotr(e, 2) ^ rotr(e, 13) ^ rotr(e, 22)) + ((e & f) ^ (e & g) ^ (f & g));
+    t1 = c + (rotr(h, 6) ^ rotr(h, 11) ^ rotr(h, 25)) + ((h & a) ^ ((~h) & b)) + 0x59f111f1 + w5; g += t1; c = t1 + (rotr(d, 2) ^ rotr(d, 13) ^ rotr(d, 22)) + ((d & e) ^ (d & f) ^ (e & f));
+    t1 = b + (rotr(g, 6) ^ rotr(g, 11) ^ rotr(g, 25)) + ((g & h) ^ ((~g) & a)) + 0x923f82a4 + w6; f += t1; b = t1 + (rotr(c, 2) ^ rotr(c, 13) ^ rotr(c, 22)) + ((c & d) ^ (c & e) ^ (d & e));
+    t1 = a + (rotr(f, 6) ^ rotr(f, 11) ^ rotr(f, 25)) + ((f & g) ^ ((~f) & h)) + 0xab1c5ed5 + w7; e += t1; a = t1 + (rotr(b, 2) ^ rotr(b, 13) ^ rotr(b, 22)) + ((b & c) ^ (b & d) ^ (c & d));
+    t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ ((~e) & g)) + 0xd807aa98 + w8; d += t1; h = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    t1 = g + (rotr(d, 6) ^ rotr(d, 11) ^ rotr(d, 25)) + ((d & e) ^ ((~d) & f)) + 0x12835b01 + w9; c += t1; g = t1 + (rotr(h, 2) ^ rotr(h, 13) ^ rotr(h, 22)) + ((h & a) ^ (h & b) ^ (a & b));
+    t1 = f + (rotr(c, 6) ^ rotr(c, 11) ^ rotr(c, 25)) + ((c & d) ^ ((~c) & e)) + 0x243185be + w10; b += t1; f = t1 + (rotr(g, 2) ^ rotr(g, 13) ^ rotr(g, 22)) + ((g & h) ^ (g & a) ^ (h & a));
+    t1 = e + (rotr(b, 6) ^ rotr(b, 11) ^ rotr(b, 25)) + ((b & c) ^ ((~b) & d)) + 0x550c7dc3 + w11; a += t1; e = t1 + (rotr(f, 2) ^ rotr(f, 13) ^ rotr(f, 22)) + ((f & g) ^ (f & h) ^ (g & h));
+    t1 = d + (rotr(a, 6) ^ rotr(a, 11) ^ rotr(a, 25)) + ((a & b) ^ ((~a) & c)) + 0x72be5d74 + w12; h += t1; d = t1 + (rotr(e, 2) ^ rotr(e, 13) ^ rotr(e, 22)) + ((e & f) ^ (e & g) ^ (f & g));
+    t1 = c + (rotr(h, 6) ^ rotr(h, 11) ^ rotr(h, 25)) + ((h & a) ^ ((~h) & b)) + 0x80deb1fe + w13; g += t1; c = t1 + (rotr(d, 2) ^ rotr(d, 13) ^ rotr(d, 22)) + ((d & e) ^ (d & f) ^ (e & f));
+    t1 = b + (rotr(g, 6) ^ rotr(g, 11) ^ rotr(g, 25)) + ((g & h) ^ ((~g) & a)) + 0x9bdc06a7 + w14; f += t1; b = t1 + (rotr(c, 2) ^ rotr(c, 13) ^ rotr(c, 22)) + ((c & d) ^ (c & e) ^ (d & e));
+    t1 = a + (rotr(f, 6) ^ rotr(f, 11) ^ rotr(f, 25)) + ((f & g) ^ ((~f) & h)) + 0xc19bf174 + w15; e += t1; a = t1 + (rotr(b, 2) ^ rotr(b, 13) ^ rotr(b, 22)) + ((b & c) ^ (b & d) ^ (c & d));
+    w0 += (rotr(w1, 7) ^ rotr(w1, 18) ^ (w1 >> 3)) + w9 + (rotr(w14, 17) ^ rotr(w14, 19) ^ (w14 >> 10));
+    t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ ((~e) & g)) + 0xe49b69c1 + w0; d += t1; h = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    w1 += (rotr(w2, 7) ^ rotr(w2, 18) ^ (w2 >> 3)) + w10 + (rotr(w15, 17) ^ rotr(w15, 19) ^ (w15 >> 10));
+    t1 = g + (rotr(d, 6) ^ rotr(d, 11) ^ rotr(d, 25)) + ((d & e) ^ ((~d) & f)) + 0xefbe4786 + w1; c += t1; g = t1 + (rotr(h, 2) ^ rotr(h, 13) ^ rotr(h, 22)) + ((h & a) ^ (h & b) ^ (a & b));
+    w2 += (rotr(w3, 7) ^ rotr(w3, 18) ^ (w3 >> 3)) + w11 + (rotr(w0, 17) ^ rotr(w0, 19) ^ (w0 >> 10));
+    t1 = f + (rotr(c, 6) ^ rotr(c, 11) ^ rotr(c, 25)) + ((c & d) ^ ((~c) & e)) + 0x0fc19dc6 + w2; b += t1; f = t1 + (rotr(g, 2) ^ rotr(g, 13) ^ rotr(g, 22)) + ((g & h) ^ (g & a) ^ (h & a));
+    w3 += (rotr(w4, 7) ^ rotr(w4, 18) ^ (w4 >> 3)) + w12 + (rotr(w1, 17) ^ rotr(w1, 19) ^ (w1 >> 10));
+    t1 = e + (rotr(b, 6) ^ rotr(b, 11) ^ rotr(b, 25)) + ((b & c) ^ ((~b) & d)) + 0x240ca1cc + w3; a += t1; e = t1 + (rotr(f, 2) ^ rotr(f, 13) ^ rotr(f, 22)) + ((f & g) ^ (f & h) ^ (g & h));
+    w4 += (rotr(w5, 7) ^ rotr(w5, 18) ^ (w5 >> 3)) + w13 + (rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >> 10));
+    t1 = d + (rotr(a, 6) ^ rotr(a, 11) ^ rotr(a, 25)) + ((a & b) ^ ((~a) & c)) + 0x2de92c6f + w4; h += t1; d = t1 + (rotr(e, 2) ^ rotr(e, 13) ^ rotr(e, 22)) + ((e & f) ^ (e & g) ^ (f & g));
+    w5 += (rotr(w6, 7) ^ rotr(w6, 18) ^ (w6 >> 3)) + w14 + (rotr(w3, 17) ^ rotr(w3, 19) ^ (w3 >> 10));
+    t1 = c + (rotr(h, 6) ^ rotr(h, 11) ^ rotr(h, 25)) + ((h & a) ^ ((~h) & b)) + 0x4a7484aa + w5; g += t1; c = t1 + (rotr(d, 2) ^ rotr(d, 13) ^ rotr(d, 22)) + ((d & e) ^ (d & f) ^ (e & f));
+    w6 += (rotr(w7, 7) ^ rotr(w7, 18) ^ (w7 >> 3)) + w15 + (rotr(w4, 17) ^ rotr(w4, 19) ^ (w4 >> 10));
+    t1 = b + (rotr(g, 6) ^ rotr(g, 11) ^ rotr(g, 25)) + ((g & h) ^ ((~g) & a)) + 0x5cb0a9dc + w6; f += t1; b = t1 + (rotr(c, 2) ^ rotr(c, 13) ^ rotr(c, 22)) + ((c & d) ^ (c & e) ^ (d & e));
+    w7 += (rotr(w8, 7) ^ rotr(w8, 18) ^ (w8 >> 3)) + w0 + (rotr(w5, 17) ^ rotr(w5, 19) ^ (w5 >> 10));
+    t1 = a + (rotr(f, 6) ^ rotr(f, 11) ^ rotr(f, 25)) + ((f & g) ^ ((~f) & h)) + 0x76f988da + w7; e += t1; a = t1 + (rotr(b, 2) ^ rotr(b, 13) ^ rotr(b, 22)) + ((b & c) ^ (b & d) ^ (c & d));
+    w8 += (rotr(w9, 7) ^ rotr(w9, 18) ^ (w9 >> 3)) + w1 + (rotr(w6, 17) ^ rotr(w6, 19) ^ (w6 >> 10));
+    t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ ((~e) & g)) + 0x983e5152 + w8; d += t1; h = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    w9 += (rotr(w10, 7) ^ rotr(w10, 18) ^ (w10 >> 3)) + w2 + (rotr(w7, 17) ^ rotr(w7, 19) ^ (w7 >> 10));
+    t1 = g + (rotr(d, 6) ^ rotr(d, 11) ^ rotr(d, 25)) + ((d & e) ^ ((~d) & f)) + 0xa831c66d + w9; c += t1; g = t1 + (rotr(h, 2) ^ rotr(h, 13) ^ rotr(h, 22)) + ((h & a) ^ (h & b) ^ (a & b));
+    w10 += (rotr(w11, 7) ^ rotr(w11, 18) ^ (w11 >> 3)) + w3 + (rotr(w8, 17) ^ rotr(w8, 19) ^ (w8 >> 10));
+    t1 = f + (rotr(c, 6) ^ rotr(c, 11) ^ rotr(c, 25)) + ((c & d) ^ ((~c) & e)) + 0xb00327c8 + w10; b += t1; f = t1 + (rotr(g, 2) ^ rotr(g, 13) ^ rotr(g, 22)) + ((g & h) ^ (g & a) ^ (h & a));
+    w11 += (rotr(w12, 7) ^ rotr(w12, 18) ^ (w12 >> 3)) + w4 + (rotr(w9, 17) ^ rotr(w9, 19) ^ (w9 >> 10));
+    t1 = e + (rotr(b, 6) ^ rotr(b, 11) ^ rotr(b, 25)) + ((b & c) ^ ((~b) & d)) + 0xbf597fc7 + w11; a += t1; e = t1 + (rotr(f, 2) ^ rotr(f, 13) ^ rotr(f, 22)) + ((f & g) ^ (f & h) ^ (g & h));
+    w12 += (rotr(w13, 7) ^ rotr(w13, 18) ^ (w13 >> 3)) + w5 + (rotr(w10, 17) ^ rotr(w10, 19) ^ (w10 >> 10));
+    t1 = d + (rotr(a, 6) ^ rotr(a, 11) ^ rotr(a, 25)) + ((a & b) ^ ((~a) & c)) + 0xc6e00bf3 + w12; h += t1; d = t1 + (rotr(e, 2) ^ rotr(e, 13) ^ rotr(e, 22)) + ((e & f) ^ (e & g) ^ (f & g));
+    w13 += (rotr(w14, 7) ^ rotr(w14, 18) ^ (w14 >> 3)) + w6 + (rotr(w11, 17) ^ rotr(w11, 19) ^ (w11 >> 10));
+    t1 = c + (rotr(h, 6) ^ rotr(h, 11) ^ rotr(h, 25)) + ((h & a) ^ ((~h) & b)) + 0xd5a79147 + w13; g += t1; c = t1 + (rotr(d, 2) ^ rotr(d, 13) ^ rotr(d, 22)) + ((d & e) ^ (d & f) ^ (e & f));
+    w14 += (rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >> 3)) + w7 + (rotr(w12, 17) ^ rotr(w12, 19) ^ (w12 >> 10));
+    t1 = b + (rotr(g, 6) ^ rotr(g, 11) ^ rotr(g, 25)) + ((g & h) ^ ((~g) & a)) + 0x06ca6351 + w14; f += t1; b = t1 + (rotr(c, 2) ^ rotr(c, 13) ^ rotr(c, 22)) + ((c & d) ^ (c & e) ^ (d & e));
+    w15 += (rotr(w0, 7) ^ rotr(w0, 18) ^ (w0 >> 3)) + w8 + (rotr(w13, 17) ^ rotr(w13, 19) ^ (w13 >> 10));
+    t1 = a + (rotr(f, 6) ^ rotr(f, 11) ^ rotr(f, 25)) + ((f & g) ^ ((~f) & h)) + 0x14292967 + w15; e += t1; a = t1 + (rotr(b, 2) ^ rotr(b, 13) ^ rotr(b, 22)) + ((b & c) ^ (b & d) ^ (c & d));
+    w0 += (rotr(w1, 7) ^ rotr(w1, 18) ^ (w1 >> 3)) + w9 + (rotr(w14, 17) ^ rotr(w14, 19) ^ (w14 >> 10));
+    t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ ((~e) & g)) + 0x27b70a85 + w0; d += t1; h = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    w1 += (rotr(w2, 7) ^ rotr(w2, 18) ^ (w2 >> 3)) + w10 + (rotr(w15, 17) ^ rotr(w15, 19) ^ (w15 >> 10));
+    t1 = g + (rotr(d, 6) ^ rotr(d, 11) ^ rotr(d, 25)) + ((d & e) ^ ((~d) & f)) + 0x2e1b2138 + w1; c += t1; g = t1 + (rotr(h, 2) ^ rotr(h, 13) ^ rotr(h, 22)) + ((h & a) ^ (h & b) ^ (a & b));
+    w2 += (rotr(w3, 7) ^ rotr(w3, 18) ^ (w3 >> 3)) + w11 + (rotr(w0, 17) ^ rotr(w0, 19) ^ (w0 >> 10));
+    t1 = f + (rotr(c, 6) ^ rotr(c, 11) ^ rotr(c, 25)) + ((c & d) ^ ((~c) & e)) + 0x4d2c6dfc + w2; b += t1; f = t1 + (rotr(g, 2) ^ rotr(g, 13) ^ rotr(g, 22)) + ((g & h) ^ (g & a) ^ (h & a));
+    w3 += (rotr(w4, 7) ^ rotr(w4, 18) ^ (w4 >> 3)) + w12 + (rotr(w1, 17) ^ rotr(w1, 19) ^ (w1 >> 10));
+    t1 = e + (rotr(b, 6) ^ rotr(b, 11) ^ rotr(b, 25)) + ((b & c) ^ ((~b) & d)) + 0x53380d13 + w3; a += t1; e = t1 + (rotr(f, 2) ^ rotr(f, 13) ^ rotr(f, 22)) + ((f & g) ^ (f & h) ^ (g & h));
+    w4 += (rotr(w5, 7) ^ rotr(w5, 18) ^ (w5 >> 3)) + w13 + (rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >> 10));
+    t1 = d + (rotr(a, 6) ^ rotr(a, 11) ^ rotr(a, 25)) + ((a & b) ^ ((~a) & c)) + 0x650a7354 + w4; h += t1; d = t1 + (rotr(e, 2) ^ rotr(e, 13) ^ rotr(e, 22)) + ((e & f) ^ (e & g) ^ (f & g));
+    w5 += (rotr(w6, 7) ^ rotr(w6, 18) ^ (w6 >> 3)) + w14 + (rotr(w3, 17) ^ rotr(w3, 19) ^ (w3 >> 10));
+    t1 = c + (rotr(h, 6) ^ rotr(h, 11) ^ rotr(h, 25)) + ((h & a) ^ ((~h) & b)) + 0x766a0abb + w5; g += t1; c = t1 + (rotr(d, 2) ^ rotr(d, 13) ^ rotr(d, 22)) + ((d & e) ^ (d & f) ^ (e & f));
+    w6 += (rotr(w7, 7) ^ rotr(w7, 18) ^ (w7 >> 3)) + w15 + (rotr(w4, 17) ^ rotr(w4, 19) ^ (w4 >> 10));
+    t1 = b + (rotr(g, 6) ^ rotr(g, 11) ^ rotr(g, 25)) + ((g & h) ^ ((~g) & a)) + 0x81c2c92e + w6; f += t1; b = t1 + (rotr(c, 2) ^ rotr(c, 13) ^ rotr(c, 22)) + ((c & d) ^ (c & e) ^ (d & e));
+    w7 += (rotr(w8, 7) ^ rotr(w8, 18) ^ (w8 >> 3)) + w0 + (rotr(w5, 17) ^ rotr(w5, 19) ^ (w5 >> 10));
+    t1 = a + (rotr(f, 6) ^ rotr(f, 11) ^ rotr(f, 25)) + ((f & g) ^ ((~f) & h)) + 0x92722c85 + w7; e += t1; a = t1 + (rotr(b, 2) ^ rotr(b, 13) ^ rotr(b, 22)) + ((b & c) ^ (b & d) ^ (c & d));
+    w8 += (rotr(w9, 7) ^ rotr(w9, 18) ^ (w9 >> 3)) + w1 + (rotr(w6, 17) ^ rotr(w6, 19) ^ (w6 >> 10));
+    t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ ((~e) & g)) + 0xa2bfe8a1 + w8; d += t1; h = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    w9 += (rotr(w10, 7) ^ rotr(w10, 18) ^ (w10 >> 3)) + w2 + (rotr(w7, 17) ^ rotr(w7, 19) ^ (w7 >> 10));
+    t1 = g + (rotr(d, 6) ^ rotr(d, 11) ^ rotr(d, 25)) + ((d & e) ^ ((~d) & f)) + 0xa81a664b + w9; c += t1; g = t1 + (rotr(h, 2) ^ rotr(h, 13) ^ rotr(h, 22)) + ((h & a) ^ (h & b) ^ (a & b));
+    w10 += (rotr(w11, 7) ^ rotr(w11, 18) ^ (w11 >> 3)) + w3 + (rotr(w8, 17) ^ rotr(w8, 19) ^ (w8 >> 10));
+    t1 = f + (rotr(c, 6) ^ rotr(c, 11) ^ rotr(c, 25)) + ((c & d) ^ ((~c) & e)) + 0xc24b8b70 + w10; b += t1; f = t1 + (rotr(g, 2) ^ rotr(g, 13) ^ rotr(g, 22)) + ((g & h) ^ (g & a) ^ (h & a));
+    w11 += (rotr(w12, 7) ^ rotr(w12, 18) ^ (w12 >> 3)) + w4 + (rotr(w9, 17) ^ rotr(w9, 19) ^ (w9 >> 10));
+    t1 = e + (rotr(b, 6) ^ rotr(b, 11) ^ rotr(b, 25)) + ((b & c) ^ ((~b) & d)) + 0xc76c51a3 + w11; a += t1; e = t1 + (rotr(f, 2) ^ rotr(f, 13) ^ rotr(f, 22)) + ((f & g) ^ (f & h) ^ (g & h));
+    w12 += (rotr(w13, 7) ^ rotr(w13, 18) ^ (w13 >> 3)) + w5 + (rotr(w10, 17) ^ rotr(w10, 19) ^ (w10 >> 10));
+    t1 = d + (rotr(a, 6) ^ rotr(a, 11) ^ rotr(a, 25)) + ((a & b) ^ ((~a) & c)) + 0xd192e819 + w12; h += t1; d = t1 + (rotr(e, 2) ^ rotr(e, 13) ^ rotr(e, 22)) + ((e & f) ^ (e & g) ^ (f & g));
+    w13 += (rotr(w14, 7) ^ rotr(w14, 18) ^ (w14 >> 3)) + w6 + (rotr(w11, 17) ^ rotr(w11, 19) ^ (w11 >> 10));
+    t1 = c + (rotr(h, 6) ^ rotr(h, 11) ^ rotr(h, 25)) + ((h & a) ^ ((~h) & b)) + 0xd6990624 + w13; g += t1; c = t1 + (rotr(d, 2) ^ rotr(d, 13) ^ rotr(d, 22)) + ((d & e) ^ (d & f) ^ (e & f));
+    w14 += (rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >> 3)) + w7 + (rotr(w12, 17) ^ rotr(w12, 19) ^ (w12 >> 10));
+    t1 = b + (rotr(g, 6) ^ rotr(g, 11) ^ rotr(g, 25)) + ((g & h) ^ ((~g) & a)) + 0xf40e3585 + w14; f += t1; b = t1 + (rotr(c, 2) ^ rotr(c, 13) ^ rotr(c, 22)) + ((c & d) ^ (c & e) ^ (d & e));
+    w15 += (rotr(w0, 7) ^ rotr(w0, 18) ^ (w0 >> 3)) + w8 + (rotr(w13, 17) ^ rotr(w13, 19) ^ (w13 >> 10));
+    t1 = a + (rotr(f, 6) ^ rotr(f, 11) ^ rotr(f, 25)) + ((f & g) ^ ((~f) & h)) + 0x106aa070 + w15; e += t1; a = t1 + (rotr(b, 2) ^ rotr(b, 13) ^ rotr(b, 22)) + ((b & c) ^ (b & d) ^ (c & d));
+    w0 += (rotr(w1, 7) ^ rotr(w1, 18) ^ (w1 >> 3)) + w9 + (rotr(w14, 17) ^ rotr(w14, 19) ^ (w14 >> 10));
+    t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ ((~e) & g)) + 0x19a4c116 + w0; d += t1; h = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    w1 += (rotr(w2, 7) ^ rotr(w2, 18) ^ (w2 >> 3)) + w10 + (rotr(w15, 17) ^ rotr(w15, 19) ^ (w15 >> 10));
+    t1 = g + (rotr(d, 6) ^ rotr(d, 11) ^ rotr(d, 25)) + ((d & e) ^ ((~d) & f)) + 0x1e376c08 + w1; c += t1; g = t1 + (rotr(h, 2) ^ rotr(h, 13) ^ rotr(h, 22)) + ((h & a) ^ (h & b) ^ (a & b));
+    w2 += (rotr(w3, 7) ^ rotr(w3, 18) ^ (w3 >> 3)) + w11 + (rotr(w0, 17) ^ rotr(w0, 19) ^ (w0 >> 10));
+    t1 = f + (rotr(c, 6) ^ rotr(c, 11) ^ rotr(c, 25)) + ((c & d) ^ ((~c) & e)) + 0x2748774c + w2; b += t1; f = t1 + (rotr(g, 2) ^ rotr(g, 13) ^ rotr(g, 22)) + ((g & h) ^ (g & a) ^ (h & a));
+    w3 += (rotr(w4, 7) ^ rotr(w4, 18) ^ (w4 >> 3)) + w12 + (rotr(w1, 17) ^ rotr(w1, 19) ^ (w1 >> 10));
+    t1 = e + (rotr(b, 6) ^ rotr(b, 11) ^ rotr(b, 25)) + ((b & c) ^ ((~b) & d)) + 0x34b0bcb5 + w3; a += t1; e = t1 + (rotr(f, 2) ^ rotr(f, 13) ^ rotr(f, 22)) + ((f & g) ^ (f & h) ^ (g & h));
+    w4 += (rotr(w5, 7) ^ rotr(w5, 18) ^ (w5 >> 3)) + w13 + (rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >> 10));
+    t1 = d + (rotr(a, 6) ^ rotr(a, 11) ^ rotr(a, 25)) + ((a & b) ^ ((~a) & c)) + 0x391c0cb3 + w4; h += t1; d = t1 + (rotr(e, 2) ^ rotr(e, 13) ^ rotr(e, 22)) + ((e & f) ^ (e & g) ^ (f & g));
+    w5 += (rotr(w6, 7) ^ rotr(w6, 18) ^ (w6 >> 3)) + w14 + (rotr(w3, 17) ^ rotr(w3, 19) ^ (w3 >> 10));
+    t1 = c + (rotr(h, 6) ^ rotr(h, 11) ^ rotr(h, 25)) + ((h & a) ^ ((~h) & b)) + 0x4ed8aa4a + w5; g += t1; c = t1 + (rotr(d, 2) ^ rotr(d, 13) ^ rotr(d, 22)) + ((d & e) ^ (d & f) ^ (e & f));
+    w6 += (rotr(w7, 7) ^ rotr(w7, 18) ^ (w7 >> 3)) + w15 + (rotr(w4, 17) ^ rotr(w4, 19) ^ (w4 >> 10));
+    t1 = b + (rotr(g, 6) ^ rotr(g, 11) ^ rotr(g, 25)) + ((g & h) ^ ((~g) & a)) + 0x5b9cca4f + w6; f += t1; b = t1 + (rotr(c, 2) ^ rotr(c, 13) ^ rotr(c, 22)) + ((c & d) ^ (c & e) ^ (d & e));
+    w7 += (rotr(w8, 7) ^ rotr(w8, 18) ^ (w8 >> 3)) + w0 + (rotr(w5, 17) ^ rotr(w5, 19) ^ (w5 >> 10));
+    t1 = a + (rotr(f, 6) ^ rotr(f, 11) ^ rotr(f, 25)) + ((f & g) ^ ((~f) & h)) + 0x682e6ff3 + w7; e += t1; a = t1 + (rotr(b, 2) ^ rotr(b, 13) ^ rotr(b, 22)) + ((b & c) ^ (b & d) ^ (c & d));
+    w8 += (rotr(w9, 7) ^ rotr(w9, 18) ^ (w9 >> 3)) + w1 + (rotr(w6, 17) ^ rotr(w6, 19) ^ (w6 >> 10));
+    t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ ((~e) & g)) + 0x748f82ee + w8; d += t1; h = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    w9 += (rotr(w10, 7) ^ rotr(w10, 18) ^ (w10 >> 3)) + w2 + (rotr(w7, 17) ^ rotr(w7, 19) ^ (w7 >> 10));
+    t1 = g + (rotr(d, 6) ^ rotr(d, 11) ^ rotr(d, 25)) + ((d & e) ^ ((~d) & f)) + 0x78a5636f + w9; c += t1; g = t1 + (rotr(h, 2) ^ rotr(h, 13) ^ rotr(h, 22)) + ((h & a) ^ (h & b) ^ (a & b));
+    w10 += (rotr(w11, 7) ^ rotr(w11, 18) ^ (w11 >> 3)) + w3 + (rotr(w8, 17) ^ rotr(w8, 19) ^ (w8 >> 10));
+    t1 = f + (rotr(c, 6) ^ rotr(c, 11) ^ rotr(c, 25)) + ((c & d) ^ ((~c) & e)) + 0x84c87814 + w10; b += t1; f = t1 + (rotr(g, 2) ^ rotr(g, 13) ^ rotr(g, 22)) + ((g & h) ^ (g & a) ^ (h & a));
+    w11 += (rotr(w12, 7) ^ rotr(w12, 18) ^ (w12 >> 3)) + w4 + (rotr(w9, 17) ^ rotr(w9, 19) ^ (w9 >> 10));
+    t1 = e + (rotr(b, 6) ^ rotr(b, 11) ^ rotr(b, 25)) + ((b & c) ^ ((~b) & d)) + 0x8cc70208 + w11; a += t1; e = t1 + (rotr(f, 2) ^ rotr(f, 13) ^ rotr(f, 22)) + ((f & g) ^ (f & h) ^ (g & h));
+    w12 += (rotr(w13, 7) ^ rotr(w13, 18) ^ (w13 >> 3)) + w5 + (rotr(w10, 17) ^ rotr(w10, 19) ^ (w10 >> 10));
+    t1 = d + (rotr(a, 6) ^ rotr(a, 11) ^ rotr(a, 25)) + ((a & b) ^ ((~a) & c)) + 0x90befffa + w12; h += t1; d = t1 + (rotr(e, 2) ^ rotr(e, 13) ^ rotr(e, 22)) + ((e & f) ^ (e & g) ^ (f & g));
+    w13 += (rotr(w14, 7) ^ rotr(w14, 18) ^ (w14 >> 3)) + w6 + (rotr(w11, 17) ^ rotr(w11, 19) ^ (w11 >> 10));
+    t1 = c + (rotr(h, 6) ^ rotr(h, 11) ^ rotr(h, 25)) + ((h & a) ^ ((~h) & b)) + 0xa4506ceb + w13; g += t1; c = t1 + (rotr(d, 2) ^ rotr(d, 13) ^ rotr(d, 22)) + ((d & e) ^ (d & f) ^ (e & f));
+    w14 += (rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >> 3)) + w7 + (rotr(w12, 17) ^ rotr(w12, 19) ^ (w12 >> 10));
+    t1 = b + (rotr(g, 6) ^ rotr(g, 11) ^ rotr(g, 25)) + ((g & h) ^ ((~g) & a)) + 0xbef9a3f7 + w14; f += t1; b = t1 + (rotr(c, 2) ^ rotr(c, 13) ^ rotr(c, 22)) + ((c & d) ^ (c & e) ^ (d & e));
+    w15 += (rotr(w0, 7) ^ rotr(w0, 18) ^ (w0 >> 3)) + w8 + (rotr(w13, 17) ^ rotr(w13, 19) ^ (w13 >> 10));
+    t1 = a + (rotr(f, 6) ^ rotr(f, 11) ^ rotr(f, 25)) + ((f & g) ^ ((~f) & h)) + 0xc67178f2 + w15; e += t1; a = t1 + (rotr(b, 2) ^ rotr(b, 13) ^ rotr(b, 22)) + ((b & c) ^ (b & d) ^ (c & d));
+    st.h[0] += a; st.h[1] += b; st.h[2] += c; st.h[3] += d;
+    st.h[4] += e; st.h[5] += f; st.h[6] += g; st.h[7] += h;
+}
+
+inline fn sha256_block(st: Sha256&, blk: const u8[:]) {
+    sha256_compress(st, blk);
 }
 
 fn sha256_update(st: Sha256&, data: const u8[:]) {
     var pos: i64 = 0;
-    st.total_bytes = st.total_bytes + (data.len as u64);
+    let n = data.len;
+    st.total_bytes = st.total_bytes + (n as u64);
     if st.buf_len > 0 {
-        let need = 64 - st.buf_len;
-        let take = if data.len < need { data.len } else { need };
-        for i in take { st.buf[st.buf_len + i] = data[i]; }
-        st.buf_len += take;
-        pos += take;
+        let off = st.buf_len & 63;
+        let need = 64 - off;
+        let take = if n < need { n } else { need };
+        if take > 0 && take <= n { let src0 = data[0..take]; for i in take { st.buf[(off + i) & 63] = src0[i]; } }
+        st.buf_len = off + take;
+        pos = take;
         if st.buf_len == 64 {
-            sha256_block(st, st.buf[..]);
+            sha256_compress(st, st.buf[..]);
             st.buf_len = 0;
         }
     }
-    while pos + 64 <= data.len {
-        sha256_block(st, data[pos..pos + 64]);
+    while pos >= 0 && pos + 64 <= n {
+        sha256_compress(st, data[pos..pos + 64]);
         pos += 64;
     }
-    while pos < data.len {
-        st.buf[st.buf_len] = data[pos];
-        st.buf_len += 1;
-        pos += 1;
+    if pos >= 0 && pos < n {
+        let rem = n - pos;
+        let off = st.buf_len & 63;
+        let src = data[pos..n];
+        for i in rem { st.buf[(off + i) & 63] = src[i]; }
+        st.buf_len = off + rem;
     }
 }
 
 fn sha256_final(st: Sha256&) -> u8[32] {
-    let bits = st.total_bytes * 8;
-    st.buf[st.buf_len] = 0x80;
-    st.buf_len += 1;
-    if st.buf_len > 56 {
-        while st.buf_len < 64 {
-            st.buf[st.buf_len] = 0;
-            st.buf_len += 1;
-        }
-        sha256_block(st, st.buf[..]);
-        st.buf_len = 0;
+    let bits = st.total_bytes << 3;
+    var bl = st.buf_len & 63;
+    st.buf[bl] = 0x80;
+    bl += 1;
+    if bl > 56 {
+        while bl < 64 { st.buf[bl & 63] = 0; bl += 1; }
+        sha256_compress(st, st.buf[..]);
+        bl = 0;
     }
-    while st.buf_len < 56 {
-        st.buf[st.buf_len] = 0;
-        st.buf_len += 1;
-    }
-    for i in 8 {
-        let shift = (7 - i) * 8;
-        st.buf[56 + i] = ((bits >> (shift as u64)) & 0xFF) as! u8;
-    }
-    sha256_block(st, st.buf[..]);
+    while bl < 56 { st.buf[bl & 63] = 0; bl += 1; }
+    st.buf[56] = ((bits >> 56) & 255) as! u8;
+    st.buf[57] = ((bits >> 48) & 255) as! u8;
+    st.buf[58] = ((bits >> 40) & 255) as! u8;
+    st.buf[59] = ((bits >> 32) & 255) as! u8;
+    st.buf[60] = ((bits >> 24) & 255) as! u8;
+    st.buf[61] = ((bits >> 16) & 255) as! u8;
+    st.buf[62] = ((bits >> 8) & 255) as! u8;
+    st.buf[63] = (bits & 255) as! u8;
+    st.buf_len = 64;
+    sha256_compress(st, st.buf[..]);
     var out: u8[32] = [0; 32];
     for i in 8 {
         let v = st.h[i];
-        out[i * 4] = ((v >> 24) & 0xFF) as! u8;
-        out[i * 4 + 1] = ((v >> 16) & 0xFF) as! u8;
-        out[i * 4 + 2] = ((v >> 8) & 0xFF) as! u8;
-        out[i * 4 + 3] = (v & 0xFF) as! u8;
+        out[i * 4] = (v >> 24) as! u8;
+        out[i * 4 + 1] = ((v >> 16) & 255) as! u8;
+        out[i * 4 + 2] = ((v >> 8) & 255) as! u8;
+        out[i * 4 + 3] = (v & 255) as! u8;
     }
     return out;
 }
 
-fn sha256(data: const u8[:]) -> u8[32] {
+inline fn sha256(data: const u8[:]) -> u8[32] {
     var st = sha256_init();
     sha256_update(st, data);
     return sha256_final(st);
 }
 
-fn hex_encode(data: const u8[:], out: u8[>..]&) {
-    let digits = "0123456789abcdef";
+inline fn hex_encode(data: const u8[:], out: u8[>..]&) {
     for b in data {
-        out.push(digits[(b >> 4) as i64]);
-        out.push(digits[(b & 15) as i64]);
+        out.push(HEX_DIGITS[((b >> 4) & 15) as i64]);
+        out.push(HEX_DIGITS[(b & 15) as i64]);
     }
 }
 
-fn sha256_hex(data: const u8[:]) -> u8[>..] {
+inline fn sha256_hex(data: const u8[:]) -> u8[>..] {
     let digest = sha256(data);
-    var out: u8[>..] = [];
-    hex_encode(digest[..], out);
-    return out;
-}
-
-// RFC 8439. All words, counters and lengths are little endian.
-fn load32(s: const u8[:], i: i64) -> u32 {
-    var x: u32 = 0; for j in 4 { x |= (s[i + j] as u32) << (8 * j); } return x;
-}
-fn quarter(x: u32[:], a: i64, b: i64, c: i64, d: i64) {
-    x[a] += x[b]; x[d] = rotl(x[d] ^ x[a], 16); x[c] += x[d]; x[b] = rotl(x[b] ^ x[c], 12);
-    x[a] += x[b]; x[d] = rotl(x[d] ^ x[a], 8); x[c] += x[d]; x[b] = rotl(x[b] ^ x[c], 7);
-}
-fn stream(key: const u8[:], nonce: const u8[:], counter: u32) -> u8[64] {
-    var init: u32[16] = [0; 16];
-    for j in 4 { init[j] = load32("expand 32-byte k", 4 * j); }
-    for j in 8 { init[4 + j] = load32(key, 4 * j); } init[12] = counter;
-    for j in 3 { init[j + 13] = load32(nonce, 4 * j); }
-    var x = init;
-    for r in 10 {
-        for i in 4 { quarter(x, i, i + 4, i + 8, i + 12); }
-        for i in 4 { quarter(x, i, 4 + (i + 1) % 4, 8 + (i + 2) % 4, 12 + (i + 3) % 4); }
+    var buf: u8[64] = [0; 64];
+    for i in 32 {
+        let b = digest[i];
+        buf[i * 2] = HEX_DIGITS[((b >> 4) & 15) as i64];
+        buf[i * 2 + 1] = HEX_DIGITS[(b & 15) as i64];
     }
-    var out: u8[64] = [0; 64];
-    for i in 16 { let word = x[i] + init[i]; for j in 4 { out[4 * i + j] = (word >> (8 * j)) as! u8; } }
+    var out: u8[>..] = [];
+    out.append(buf[..]);
     return out;
 }
+
+inline fn load32(s: const u8[:], i: i64) -> u32 {
+    return (s[i] as u32) | ((s[i + 1] as u32) << 8) | ((s[i + 2] as u32) << 16) | ((s[i + 3] as u32) << 24);
+}
+
+inline fn chacha_block(
+    k0: u32, k1: u32, k2: u32, k3: u32, k4: u32, k5: u32, k6: u32, k7: u32,
+    n0: u32, n1: u32, n2: u32, counter: u32, out: u8[64]&,
+) {
+    var x0:  u32 = 0x61707865; var x1: u32 = 0x3320646e; var x2: u32 = 0x79622d32; var x3: u32 = 0x6b206574;
+    var x4:  u32 = k0; var x5: u32 = k1; var x6: u32 = k2; var x7: u32 = k3;
+    var x8:  u32 = k4; var x9: u32 = k5; var x10: u32 = k6; var x11: u32 = k7;
+    var x12: u32 = counter; var x13: u32 = n0; var x14: u32 = n1; var x15: u32 = n2;
+    for r in 10 {
+        x0 += x4; x12 = rotl(x12 ^ x0, 16); x8 += x12; x4 = rotl(x4 ^ x8, 12);
+        x0 += x4; x12 = rotl(x12 ^ x0, 8);  x8 += x12; x4 = rotl(x4 ^ x8, 7);
+        x1 += x5; x13 = rotl(x13 ^ x1, 16); x9 += x13; x5 = rotl(x5 ^ x9, 12);
+        x1 += x5; x13 = rotl(x13 ^ x1, 8);  x9 += x13; x5 = rotl(x5 ^ x9, 7);
+        x2 += x6; x14 = rotl(x14 ^ x2, 16); x10 += x14; x6 = rotl(x6 ^ x10, 12);
+        x2 += x6; x14 = rotl(x14 ^ x2, 8);  x10 += x14; x6 = rotl(x6 ^ x10, 7);
+        x3 += x7; x15 = rotl(x15 ^ x3, 16); x11 += x15; x7 = rotl(x7 ^ x11, 12);
+        x3 += x7; x15 = rotl(x15 ^ x3, 8);  x11 += x15; x7 = rotl(x7 ^ x11, 7);
+
+        x0 += x5; x15 = rotl(x15 ^ x0, 16); x10 += x15; x5 = rotl(x5 ^ x10, 12);
+        x0 += x5; x15 = rotl(x15 ^ x0, 8);  x10 += x15; x5 = rotl(x5 ^ x10, 7);
+        x1 += x6; x12 = rotl(x12 ^ x1, 16); x11 += x12; x6 = rotl(x6 ^ x11, 12);
+        x1 += x6; x12 = rotl(x12 ^ x1, 8);  x11 += x12; x6 = rotl(x6 ^ x11, 7);
+        x2 += x7; x13 = rotl(x13 ^ x2, 16); x8 += x13;  x7 = rotl(x7 ^ x8, 12);
+        x2 += x7; x13 = rotl(x13 ^ x2, 8);  x8 += x13;  x7 = rotl(x7 ^ x8, 7);
+        x3 += x4; x14 = rotl(x14 ^ x3, 16); x9 += x14;  x4 = rotl(x4 ^ x9, 12);
+        x3 += x4; x14 = rotl(x14 ^ x3, 8);  x9 += x14;  x4 = rotl(x4 ^ x9, 7);
+    }
+    let w: u32[16] = [
+        x0 + 0x61707865, x1 + 0x3320646e, x2 + 0x79622d32, x3 + 0x6b206574,
+        x4 + k0, x5 + k1, x6 + k2, x7 + k3, x8 + k4, x9 + k5, x10 + k6, x11 + k7,
+        x12 + counter, x13 + n0, x14 + n1, x15 + n2,
+    ];
+    for i in 16 {
+        let v = w[i];
+        out[i * 4] = (v & 255) as! u8;
+        out[i * 4 + 1] = ((v >> 8) & 255) as! u8;
+        out[i * 4 + 2] = ((v >> 16) & 255) as! u8;
+        out[i * 4 + 3] = (v >> 24) as! u8;
+    }
+}
+
 fn xor_text(key: const u8[:], nonce: const u8[:], s: const u8[:], out: u8[>..]&) {
-    for j in (s.len + 63) / 64 { let mask = stream(key, nonce, (j + 1) as u32);
-        for k in min(64, s.len - 64 * j) { out.push(s[64 * j + k] ^ mask[k]); } }
+    let kb = key[0..32]; let nb = nonce[0..12];
+    let k0 = load32(kb, 0); let k1 = load32(kb, 4); let k2 = load32(kb, 8); let k3 = load32(kb, 12);
+    let k4 = load32(kb, 16); let k5 = load32(kb, 20); let k6 = load32(kb, 24); let k7 = load32(kb, 28);
+    let n0 = load32(nb, 0); let n1 = load32(nb, 4); let n2 = load32(nb, 8);
+    var mask: u8[64] = [0; 64];
+    var pos:  i64    = 0;
+    var ctr:  u32    = 1;
+    let n = s.len;
+    while pos >= 0 && pos + 64 <= n {
+        chacha_block(k0, k1, k2, k3, k4, k5, k6, k7, n0, n1, n2, ctr, mask);
+        let blk = s[pos..pos + 64];
+        for i in 64 { mask[i] ^= blk[i]; }
+        out.append(mask[..]);
+        pos += 64; ctr += 1;
+    }
+    if pos >= 0 && pos < n {
+        chacha_block(k0, k1, k2, k3, k4, k5, k6, k7, n0, n1, n2, ctr, mask);
+        let rem = n - pos;
+        let blk = s[pos..n];
+        for i in rem { mask[i & 63] ^= blk[i]; }
+        out.append(mask[0..rem]);
+    }
 }
-// RFC 8439 §2.8 pads each AEAD input to 16 bytes before Poly1305.
-// Five radix-2^26 words cover 130 bits. All intermediates are nonnegative
-// and below 2^58. The carry schedule is independent of the message and key.
-let POLY_MASK: i64 = 67108863;
 
-fn poly_words(bytes: const u8[:], base: i64) -> i64[5] {
-    let a = load32(bytes, base) as i64;
-    let b = load32(bytes, base + 4) as i64;
-    let c = load32(bytes, base + 8) as i64;
-    let d = load32(bytes, base + 12) as i64;
-    return [a & POLY_MASK, ((a >> 26) | (b << 6)) & POLY_MASK,
-            ((b >> 20) | (c << 12)) & POLY_MASK, ((c >> 14) | (d << 18)) & POLY_MASK,
-            d >> 8];
+inline fn poly_block(
+    h0: u64&, h1: u64&, h2: u64&, h3: u64&, h4: u64&,
+    r0: u64, r1: u64, r2: u64, r3: u64, r4: u64,
+    s1: u64, s2: u64, s3: u64, s4: u64,
+    b:  const u8[:],
+) {
+    let t0 = load32(b, 0) as u64;
+    let t1 = load32(b, 4) as u64;
+    let t2 = load32(b, 8) as u64;
+    let t3 = load32(b, 12) as u64;
+    h0 += t0 & 0x3ffffff;
+    h1 += ((t0 >> 26) | (t1 << 6)) & 0x3ffffff;
+    h2 += ((t1 >> 20) | (t2 << 12)) & 0x3ffffff;
+    h3 += ((t2 >> 14) | (t3 << 18)) & 0x3ffffff;
+    h4 += (t3 >> 8) | (1 << 24);
+    let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+    var d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
+    var d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
+    var d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
+    var d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
+    var c = d0 >> 26; h0 = d0 & 0x3ffffff;
+    d1 += c; c = d1 >> 26; h1 = d1 & 0x3ffffff;
+    d2 += c; c = d2 >> 26; h2 = d2 & 0x3ffffff;
+    d3 += c; c = d3 >> 26; h3 = d3 & 0x3ffffff;
+    d4 += c; c = d4 >> 26; h4 = d4 & 0x3ffffff;
+    h0 += c * 5; c = h0 >> 26; h0 &= 0x3ffffff;
+    h1 += c;
 }
 
-fn absorb(h: i64[:], r: const i64[:], s: const u8[:]) {
-    let r0 = r[0]; let r1 = r[1]; let r2 = r[2]; let r3 = r[3]; let r4 = r[4];
-    let f1 = 5 * r1; let f2 = 5 * r2; let f3 = 5 * r3; let f4 = 5 * r4;
-    for chunk in (s.len + 15) / 16 {
-        let pos = chunk * 16;
-        var m: i64[5] = [0; 5];
-        if s.len - pos >= 16 {
-            m = poly_words(s, pos);
-        } else {
-            var tail: u8[16] = [0; 16];
-            for j in s.len - pos { tail[j] = s[pos + j]; }
-            m = poly_words(tail, 0);
-        }
-        let a = h[0] + m[0];
-        let b = h[1] + m[1];
-        let c = h[2] + m[2];
-        let d = h[3] + m[3];
-        let e = h[4] + m[4] + 16777216;
-        // Fold terms of degree >= 5 using 2^130 = 5 mod (2^130 - 5).
-        var v0 = a * r0 + b * f4 + c * f3 + d * f2 + e * f1;
-        var v1 = a * r1 + b * r0 + c * f4 + d * f3 + e * f2;
-        var v2 = a * r2 + b * r1 + c * r0 + d * f4 + e * f3;
-        var v3 = a * r3 + b * r2 + c * r1 + d * r0 + e * f4;
-        var v4 = a * r4 + b * r3 + c * r2 + d * r1 + e * r0;
-        for pass in 3 {
-            v1 += v0 >> 26; v0 &= POLY_MASK;
-            v2 += v1 >> 26; v1 &= POLY_MASK;
-            v3 += v2 >> 26; v2 &= POLY_MASK;
-            v4 += v3 >> 26; v3 &= POLY_MASK;
-            v0 += 5 * (v4 >> 26); v4 &= POLY_MASK;
-        }
-        h[0] = v0; h[1] = v1; h[2] = v2; h[3] = v3; h[4] = v4;
+inline fn poly_absorb(
+    h0: u64&, h1: u64&, h2: u64&, h3: u64&, h4: u64&,
+    r0: u64, r1: u64, r2: u64, r3: u64, r4: u64,
+    s1: u64, s2: u64, s3: u64, s4: u64,
+    s:  const u8[:],
+) {
+    var pos: i64 = 0;
+    let n = s.len;
+    while pos >= 0 && pos + 16 <= n {
+        poly_block(h0, h1, h2, h3, h4, r0, r1, r2, r3, r4, s1, s2, s3, s4, s[pos..pos + 16]);
+        pos += 16;
+    }
+    if pos >= 0 && pos < n {
+        var tail: u8[16] = [0; 16];
+        let rem = n - pos;
+        let src = s[pos..n];
+        for i in rem { tail[i & 15] = src[i]; }
+        poly_block(h0, h1, h2, h3, h4, r0, r1, r2, r3, r4, s1, s2, s3, s4, tail[..]);
     }
 }
 
 fn mac(key: const u8[:], nonce: const u8[:], aad: const u8[:], ct: const u8[:]) -> u8[16] {
-    var one = stream(key, nonce, 0);
-    for i in 4 { one[4 * i + 3] &= 15; }
-    for i in 1..4 { one[4 * i] &= 252; }
-    let r = poly_words(one, 0);
-    var h: i64[5] = [0; 5];
-    absorb(h, r, aad);
-    absorb(h, r, ct);
+    let kb = key[0..32]; let nb = nonce[0..12];
+    var one: u8[64] = [0; 64];
+    chacha_block(load32(kb, 0), load32(kb, 4), load32(kb, 8), load32(kb, 12),
+                 load32(kb, 16), load32(kb, 20), load32(kb, 24), load32(kb, 28),
+                 load32(nb, 0), load32(nb, 4), load32(nb, 8), 0, one);
+    let r0 = (load32(one[..], 0) & 0x0fffffff) as u64;
+    let w1 = (load32(one[..], 4) & 0x0ffffffc) as u64;
+    let w2 = (load32(one[..], 8) & 0x0ffffffc) as u64;
+    let w3 = (load32(one[..], 12) & 0x0ffffffc) as u64;
+    let rl0 = r0 & 0x3ffffff;
+    let rl1 = ((r0 >> 26) | (w1 << 6)) & 0x3ffffff;
+    let rl2 = ((w1 >> 20) | (w2 << 12)) & 0x3ffffff;
+    let rl3 = ((w2 >> 14) | (w3 << 18)) & 0x3ffffff;
+    let rl4 = w3 >> 8;
+    let s1 = rl1 * 5; let s2 = rl2 * 5; let s3 = rl3 * 5; let s4 = rl4 * 5;
+    var h0: u64 = 0; var h1: u64 = 0; var h2: u64 = 0; var h3: u64 = 0; var h4: u64 = 0;
+    poly_absorb(h0, h1, h2, h3, h4, rl0, rl1, rl2, rl3, rl4, s1, s2, s3, s4, aad);
+    poly_absorb(h0, h1, h2, h3, h4, rl0, rl1, rl2, rl3, rl4, s1, s2, s3, s4, ct);
     var lengths: u8[16] = [0; 16];
-    for i in 8 {
-        lengths[i] = (aad.len >> (8 * i)) as! u8;
-        lengths[i + 8] = (ct.len >> (8 * i)) as! u8;
-    }
-    absorb(h, r, lengths);
-
-    // h >= p iff h+5 carries past bit 129. Modulo 2^128 subtracting p
-    // adds five. Propagate that correction together with the one-time pad.
-    var carry: i64 = 5;
-    for i in 5 { carry = (h[i] + carry) >> 26; }
-    carry *= 5;
+    let al = aad.len as u64; let cl = ct.len as u64;
+    for i in 8 { lengths[i] = ((al >> (i << 3)) & 255) as! u8; lengths[8 + i] = ((cl >> (i << 3)) & 255) as! u8; }
+    poly_block(h0, h1, h2, h3, h4, rl0, rl1, rl2, rl3, rl4, s1, s2, s3, s4, lengths[..]);
+    // Full carry propagation & conditional subtract p = 2^130 - 5
+    var c = h1 >> 26; h1 &= 0x3ffffff;
+    h2 += c; c = h2 >> 26; h2 &= 0x3ffffff;
+    h3 += c; c = h3 >> 26; h3 &= 0x3ffffff;
+    h4 += c; c = h4 >> 26; h4 &= 0x3ffffff;
+    h0 += c * 5; c = h0 >> 26; h0 &= 0x3ffffff;
+    h1 += c;
+    var g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3ffffff;
+    var g1 = h1 + c; c = g1 >> 26; g1 &= 0x3ffffff;
+    var g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffff;
+    var g3 = h3 + c; c = g3 >> 26; g3 &= 0x3ffffff;
+    let g4 = h4 + c;
+    if g4 >= (1 << 26) { h0 = g0; h1 = g1; h2 = g2; h3 = g3; h4 = g4 & 0x3ffffff; }
+    let f0 = ((h0 | (h1 << 26)) & 0xffffffff) + (load32(one[..], 16) as u64);
+    let f1 = (((h1 >> 6) | (h2 << 20)) & 0xffffffff) + (load32(one[..], 20) as u64) + (f0 >> 32);
+    let f2 = (((h2 >> 12) | (h3 << 14)) & 0xffffffff) + (load32(one[..], 24) as u64) + (f1 >> 32);
+    let f3 = (((h3 >> 18) | (h4 << 8)) & 0xffffffff) + (load32(one[..], 28) as u64) + (f2 >> 32);
+    let ws: u64[4] = [f0, f1, f2, f3];
     var out: u8[16] = [0; 16];
     for i in 4 {
-        let word = ((h[i] >> (6 * i)) | (h[i + 1] << (26 - 6 * i))) & 4294967295;
-        let sum = word + load32(one, 16 + 4 * i) + carry;
-        for j in 4 { out[4 * i + j] = (sum >> (8 * j)) as! u8; }
-        carry = sum >> 32;
+        let v = ws[i];
+        out[i * 4] = (v & 255) as! u8;
+        out[i * 4 + 1] = ((v >> 8) & 255) as! u8;
+        out[i * 4 + 2] = ((v >> 16) & 255) as! u8;
+        out[i * 4 + 3] = ((v >> 24) & 255) as! u8;
     }
     return out;
 }
-fn aead_diagnostic(k: const u8[:], n: const u8[:], len: i64) -> const u8[:] {
+
+inline fn aead_diagnostic(k: const u8[:], n: const u8[:], len: i64) -> const u8[:] {
     if k.len != 32 || n.len != 12 || len < 0 || len > 274877906880 { return "invalid length"; } return "";
 }
+
 fn seal_message(k: const u8[:], n: const u8[:], aad: const u8[:], msg: const u8[:], out: u8[>..]&) -> bool {
     if aead_diagnostic(k, n, msg.len).len > 0 { return false; }
-    var ct: u8[>..] = []; xor_text(k, n, msg, ct); let tag = mac(k, n, aad, ct); out.append(ct); out.append(tag); return true;
-}
-fn open_message(k: const u8[:], n: const u8[:], aad: const u8[:], msg: const u8[:], out: u8[>..]&) -> bool {
-    let size = msg.len - 16; if aead_diagnostic(k, n, size).len > 0 { return false; }
-    let tag = mac(k, n, aad, msg[..size]); var diff: u8 = 0; for i in 16 { diff |= tag[i] ^ msg[size + i]; }
-    if diff != 0 { return false; }
-    xor_text(k, n, msg[..size], out); return true;
+    let start = out.len;
+    xor_text(k, n, msg, out);
+    let tag = mac(k, n, aad, out[start..]);
+    out.append(tag[..]);
+    return true;
 }
 
-// Post-ServerHello client. The caller supplies the exact Hello transcript and
-// the negotiated X25519 secret. Only TLS_CHACHA20_POLY1305_SHA256 is supported.
+fn open_message(k: const u8[:], n: const u8[:], aad: const u8[:], msg: const u8[:], out: u8[>..]&) -> bool {
+    let size = msg.len - 16; if aead_diagnostic(k, n, size).len > 0 { return false; }
+    let tag = mac(k, n, aad, msg[0..size]);
+    let msg_tag = msg[size..msg.len];
+    var diff: u8 = 0; for i in 16 { diff |= tag[i] ^ msg_tag[i]; }
+    if diff != 0 { return false; }
+    xor_text(k, n, msg[0..size], out); return true;
+}
+
 fn auth(k: const u8[:], s: const u8[:]) -> u8[32] {
     var inner: u8[64] = [54; 64]; var outer: u8[64] = [92; 64];
     for i in min(64, k.len) { inner[i] ^= k[i]; outer[i] ^= k[i]; }
@@ -554,9 +977,10 @@ fn authenticate(c: Session&, tx: Session&, reply: u8[>..]&, hello: const u8[:], 
 }
 
 // RFC 7748 section 5. The two adjacent ladder points use X/Z coordinates.
-fn swap_field(a: Field&, b: Field&, bit: i64) {
-    for i in 17 {
-        let delta = (a.a[i] ^ b.a[i]) & (0 - bit);
+inline fn swap_field(a: Field&, b: Field&, bit: i64) {
+    let mask = 0 - bit;
+    for i in 10 {
+        let delta = (a.a[i] ^ b.a[i]) & mask;
         a.a[i] ^= delta;
         b.a[i] ^= delta;
     }
@@ -567,47 +991,38 @@ fn x25519(scalar: const u8[:], peer: const u8[:], out: u8[:]) -> bool {
     for i in 32 { k[i] = scalar[i]; }
     k[0] &= 248;
     k[31] = (k[31] & 127) | 64;
-    var u = ZERO;
-    for j in 255 { u.a[j / 15] |= (((peer[j / 8] as i64) >> (j % 8)) & 1) << (j % 15); }
-    u = reduce_field(u);
+    let u = fe_from_bytes(peer[0..32]);
     var x = ONE;
     var z = ZERO;
     var next_x = u;
     var next_z = ONE;
     var last: i64 = 0;
-    var a24 = ZERO;
-    a24.a[0] = 121665 % 32768;
-    a24.a[1] = 3;
+    let a24 = Field { a: [121665, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
     for i in 255 {
         let j = 254 - i;
-        let bit = ((k[j / 8] as i64) >> (j % 8)) & 1;
+        let bit = ((k[j >> 3] as i64) >> (j & 7)) & 1;
         swap_field(x, next_x, last ^ bit);
         swap_field(z, next_z, last ^ bit);
         last = bit;
         let a = plus(x, z);
         let b = sub(x, z);
-        let aa = mul(a, a);
-        let bb = mul(b, b);
+        let aa = sq(a);
+        let bb = sq(b);
         let e = sub(aa, bb);
         let da = mul(sub(next_x, next_z), a);
         let cb = mul(plus(next_x, next_z), b);
         let sum = plus(da, cb);
         let diff = sub(da, cb);
-        next_x = mul(sum, sum);
-        next_z = mul(u, mul(diff, diff));
+        next_x = sq(sum);
+        next_z = mul(u, sq(diff));
         x = mul(aa, bb);
         z = mul(e, plus(aa, mul(a24, e)));
     }
-    // The low scalar bit is clamped to zero, so no final exchange is needed.
-    var exp: u8[32] = [255; 32];
-    exp[0] = 235;
-    exp[31] = 127;
-    let result = mul(x, power(z, exp));
+    let result = fe_canonical(mul(x, fe_inv(z)));
     var bits: i64 = 0;
-    for i in 17 { bits |= result.a[i]; }
+    for i in 10 { bits |= result.a[i]; }
     if bits == 0 { return false; }
-    var encoded: u8[32] = [0; 32];
-    for i in 255 { encoded[i / 8] |= ((((result.a[i / 15] >> (i % 15)) & 1) << (i % 8))) as! u8; }
+    let encoded = fe_to_bytes(result);
     for i in 32 { out[i] = encoded[i]; }
     return true;
 }
@@ -779,27 +1194,22 @@ fn shutdown(fd: i64, channel: Channel&) -> bool {
 
 // Fixed iteration count for private scalars. No constant-time guarantee from the compiler.
 fn public_point(scalar: const u8[:]) -> u8[32] {
-    let base, valid = unpack(BASE);
-    assert(valid);
+    let base = BASE_PT;
     var p = identity();
     for j in 256 {
         let bit = 255 - j;
-        p = add_point(p, p);
+        p = double_point(p);
         var q = add_point(p, base);
-        let take = ((scalar[bit / 8] as i64) >> (bit % 8)) & 1;
+        let take = ((scalar[(bit >> 3) & 31] as i64) >> (bit & 7)) & 1;
         swap_field(p.x, q.x, take);
         swap_field(p.y, q.y, take);
         swap_field(p.z, q.z, take);
         swap_field(p.t, q.t, take);
     }
-    var exp: u8[32] = [255; 32];
-    exp[0] = 235;
-    exp[31] = 127;
-    let inv = power(p.z, exp);
-    let x = mul(p.x, inv);
+    let inv = fe_inv(p.z);
+    let x = fe_canonical(mul(p.x, inv));
     let y = mul(p.y, inv);
-    var encoded: u8[32] = [0; 32];
-    for i in 255 { encoded[i / 8] |= (((y.a[i / 15] >> (i % 15)) & 1) << (i % 8)) as! u8; }
+    var encoded = fe_to_bytes(y);
     encoded[31] |= ((x.a[0] & 1) << 7) as! u8;
     return encoded;
 }
