@@ -324,4 +324,22 @@ fn extra_tls_checks(example_leaf: const u8[:], example_key: const u8[:]) {
         net::close(fd);
         proc_wait(ch); proc_close(ch);
     }
+    // 4. Exercise client_hello(allow_rsa=true) and receive() post-handshake skip / alert reject / 16-record limit
+    var h_std = str(""); var h_rsa = str("");
+    assert(crypto_tls::client_hello("localhost", ED_SEED, ED_PUB, h_std, false, false));
+    assert(crypto_tls::client_hello("localhost", ED_SEED, ED_PUB, h_rsa, false, true) && h_rsa.len == h_std.len + 8);
+    let lst = net::listen_tcp("127.0.0.1", 0); assert(lst > 0);
+    let c_w = net::connect_tcp("127.0.0.1", net::local_port(lst), 1000); assert(c_w > 0);
+    let c_r = net::accept(lst, 1000); assert(c_r > 0);
+    var ch_tx = crypto_tls::Session { .. }; crypto_tls::install(ch_tx, ED_SEED);
+    var ch_rx = crypto_tls::Channel { .. }; ch_rx.rx = ch_tx;
+    var r_hs = str(""); var r_al = str("");
+    assert(crypto_tls::protect(ch_tx, 22, "t", r_hs) && crypto_tls::protect(ch_tx, 21, "\x01\x00", r_al));
+    assert(crypto_tls::write_all(c_w, r_hs) && crypto_tls::write_all(c_w, r_al));
+    var out_d = str("");
+    assert(!crypto_tls::receive(c_r, ch_rx, out_d) && !ch_rx.rx.live);
+    ch_rx.rx = ch_tx;
+    for _ in 16 { assert(crypto_tls::write_all(c_w, "\x14\x03\x03\x00\x01\x01")); }
+    assert(!crypto_tls::receive(c_r, ch_rx, out_d) && !ch_rx.rx.live);
+    net::close(c_r); net::close(c_w); net::close(lst);
 }
