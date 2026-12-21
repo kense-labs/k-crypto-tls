@@ -884,6 +884,17 @@ fn decrypt(c: Session&, wire: const u8[:], kind: u8, out: u8[>..]&) -> bool {
     if n == 0 || clear[n - 1] != kind || n > 16385 { return false; }
     out.append(clear[..n - 1]); c.seq += 1; return true;
 }
+fn decrypt_any(c: Session&, wire: const u8[:], kind_out: u8&, out: u8[>..]&) -> bool {
+    if !c.live || wire.len < 22 || wire.len > 16645 || big(wire, 0, 3) != 0x170303 || big(wire, 3, 2) != wire.len - 5 || c.seq == 0xffffffffffffffff { return false; }
+    var nonce = c.iv; for j in 8 { nonce[11 - j] ^= (c.seq >> (8 * j)) as! u8; }
+    var clear: u8[>..] = []; if !open_message(c.key, nonce, wire[..5], wire[5..], clear) { return false; }
+    var n = clear.len; while n > 0 && clear[n - 1] == 0 { n -= 1; }
+    if n == 0 || n > 16385 { return false; }
+    kind_out = clear[n - 1];
+    if kind_out == 23 { out.append(clear[..n - 1]); }
+    c.seq += 1;
+    return true;
+}
 fn read(c: Session&, wire: const u8[:], out: u8[>..]&) -> bool {
     if !decrypt(c, wire, 23, out) { close(c); return false; } return true;
 }
@@ -1065,7 +1076,7 @@ fn receive_record(fd: i64, wire: u8[>..]&) -> bool {
     while wire.len < end { if net::read(fd, wire, end - wire.len) <= 0 { return false; } }
     return true;
 }
-fn client_hello(host: const u8[:], random: const u8[:], point: const u8[:], hello: u8[>..]&, require_h2: bool = false) -> bool {
+fn client_hello(host: const u8[:], random: const u8[:], point: const u8[:], hello: u8[>..]&, require_h2: bool = false, allow_rsa: bool = false) -> bool {
     if hello.len != 0 || random.len != 32 || point.len != 32 || host.len == 0 || host.len > 253 { return false; }
     for ch in host { if !((ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 45 || ch == 46) { return false; } }
     var ext: u8[>..] = [];
@@ -1078,8 +1089,13 @@ fn client_hello(host: const u8[:], random: const u8[:], point: const u8[:], hell
         ext.append(host);
     }
     // supported_versions, supported_groups, signature_algorithms and key_share
-    let offers: u8[35] = [0, 43, 0, 3, 2, 3, 4, 0, 10, 0, 4, 0, 2, 0, 29, 0, 13, 0, 6, 0, 4, 8, 7, 4, 3, 0, 51, 0, 38, 0, 36, 0, 29, 0, 32];
-    ext.append(offers);
+    if allow_rsa {
+        let offers_rsa: u8[43] = [0, 43, 0, 3, 2, 3, 4, 0, 10, 0, 4, 0, 2, 0, 29, 0, 13, 0, 14, 0, 12, 8, 7, 4, 3, 8, 4, 8, 5, 8, 6, 4, 1, 0, 51, 0, 38, 0, 36, 0, 29, 0, 32];
+        ext.append(offers_rsa);
+    } else {
+        let offers: u8[35] = [0, 43, 0, 3, 2, 3, 4, 0, 10, 0, 4, 0, 2, 0, 29, 0, 13, 0, 6, 0, 4, 8, 7, 4, 3, 0, 51, 0, 38, 0, 36, 0, 29, 0, 32];
+        ext.append(offers);
+    }
     ext.append(point);
     if require_h2 { ext.append("\0\x10\0\x05\0\x03\x02h2"); }
     put16(hello, 256);
@@ -1181,8 +1197,18 @@ fn send(fd: i64, channel: Channel&, data: const u8[:]) -> bool {
 }
 fn receive(fd: i64, channel: Channel&, data: u8[>..]&) -> bool {
     var packet: u8[>..] = [];
-    if !channel.rx.live || !receive_record(fd, packet) || !read(channel.rx, packet, data) { reset(channel); return false; }
-    return true;
+    for _ in 16 {
+        if !channel.rx.live || !receive_record(fd, packet) { reset(channel); return false; }
+        if packet[0] == 20 { continue; }
+        var inner_kind: u8 = 0;
+        if !decrypt_any(channel.rx, packet, inner_kind, data) { reset(channel); return false; }
+        if inner_kind == 23 { return true; }
+        if inner_kind == 22 { continue; } // Skip post-handshake NewSessionTicket / KeyUpdate
+        reset(channel);
+        return false;
+    }
+    reset(channel);
+    return false;
 }
 fn shutdown(fd: i64, channel: Channel&) -> bool {
     var packet: u8[>..] = [];
@@ -1408,7 +1434,7 @@ fn ecdsa_generate_sec1(out: u8[:]) -> bool {
 // Re-derive the point. The public suffix of a SEC1 file alone proves no key ownership.
 fn ecdsa_matches_sec1(key: const u8[:], point: const u8[:]) -> bool {
     var derived: u8[121] = [0; 121];
-    return key.len == 121 && crypto_ecdsa::encode_sec1(key[7..39], derived[..]) &&
+    return key.len == 121 && crypto_ecdsa::encode_sec1(key[7..39],derived[..]) &&
            derived[..] == key && derived[56..121] == point;
 }
 
@@ -1479,7 +1505,7 @@ fn x509_parse_p256(der: const u8[:], tbs_start: i64&, tbs_end: i64&,
     cn_out.clear();
     org_out.clear();
     let oid_cn: u8[3] = [85, 4, 3];
-    let oid_o:  u8[3] = [85, 4, 10];
+    let oid_o: u8[3] = [85, 4, 10];
     while subject.pos < subject.end {
         var rdn = Span { .. };
         if !tlv(der, subject, 49, rdn) { break; }
@@ -1506,7 +1532,7 @@ fn x509_dn_extract_cn_o(dn: const u8[:], cn_out: u8[>..]&, org_out: u8[>..]&) {
     cn_out.clear();
     org_out.clear();
     let oid_cn: u8[3] = [85, 4, 3];
-    let oid_o:  u8[3] = [85, 4, 10];
+    let oid_o: u8[3] = [85, 4, 10];
     var sp = Span { 0, 0, dn.len };
     while sp.pos < sp.end {
         var rdn = Span { .. };
@@ -1595,7 +1621,7 @@ fn x509_host_matches(exts: const u8[:], cn: const u8[:], host: const u8[:]) -> b
     if host.len == 0 { return true; }
     // Check IPv4 SAN (tag 0x87 len 4)
     var ip4: u8[4] = [0; 4];
-    var oct: i64   = 0; var val: i64 = 0; var dig: i64 = 0; var is_ip = true;
+    var oct: i64 = 0; var val: i64 = 0; var dig: i64 = 0; var is_ip = true;
     for i in host.len {
         let c = host[i];
         if c == '.' {
@@ -1624,12 +1650,12 @@ fn x509_host_matches(exts: const u8[:], cn: const u8[:], host: const u8[:]) -> b
 fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
                             want_client_auth: bool, expected_host: const u8[:],
                             leaf_pub_out: u8[>..]&, cn_out: u8[>..]&, org_out: u8[>..]&) -> bool {
-    var ca_t0:  i64     = 0; var ca_t1: i64 = 0;
+    var ca_t0: i64 = 0; var ca_t1: i64 = 0;
     var ca_sig: u8[>..] = []; var ca_pub: u8[>..] = []; var ca_ser: u8[>..] = [];
-    var ca_cn:  u8[>..] = []; var ca_org: u8[>..] = [];
+    var ca_cn: u8[>..] = []; var ca_org: u8[>..] = [];
     if !x509_parse_p256(ca_der, ca_t0, ca_t1, ca_sig, ca_pub, ca_ser, ca_cn, ca_org) { return false; }
 
-    var lf_t0:  i64     = 0; var lf_t1: i64 = 0;
+    var lf_t0: i64 = 0; var lf_t1: i64 = 0;
     var lf_sig: u8[>..] = []; var lf_ser: u8[>..] = [];
     if !x509_parse_p256(leaf_der, lf_t0, lf_t1, lf_sig, leaf_pub_out, lf_ser, cn_out, org_out) { return false; }
 
@@ -1677,7 +1703,7 @@ async fn receive_record_async(fd: i64, wire: u8[>..]&, timeout_ms: i32) -> bool 
 }
 
 async fn send_async(fd: i64, channel: Channel&, data: const u8[:], timeout_ms: i32) -> bool {
-    var off:    i64     = 0;
+    var off: i64 = 0;
     var packet: u8[>..] = [];
     while off < data.len {
         let chunk = if data.len - off > 16384 { 16384 } else { data.len - off };
@@ -1813,7 +1839,9 @@ fn parse_client_hello(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:], wa
 // Pure-K RFC 8446 TLS 1.3 Server Handshake (TLS_CHACHA20_POLY1305_SHA256 + X25519 + ECDSA P-256 + optional mTLS).
 async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_sec1_key: const u8[:],
                                       ca_cert_der: const u8[:], ch: Channel&,
-                                      client_cn: u8[>..]&, client_org: u8[>..]&, timeout_ms: i32) -> bool {
+                                      client_cn: u8[>..]&, client_org: u8[>..]&, timeout_ms: i32,
+                                      extra_chain_der: const u8[:] = "",
+                                      prev_ca_der: const u8[:] = "") -> bool {
     reset(ch);
     if srv_cert_der.len < 64 || srv_sec1_key.len != 121 { return false; }
 
@@ -1833,8 +1861,8 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
     }
     if ch_msg.len != ch_total { return false; }
 
-    var sid:      u8[>..] = [];
-    var peer_pub: u8[32]  = [0; 32];
+    var sid: u8[>..] = [];
+    var peer_pub: u8[32] = [0; 32];
     var want_http11 = false;
     if !parse_client_hello(ch_msg[..], sid, peer_pub[..], want_http11) { return false; }
 
@@ -1843,7 +1871,7 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
     var base9: u8[32] = [0; 32];
     base9[0] = 9;
     var srv_pub: u8[32] = [0; 32];
-    var shared:  u8[32] = [0; 32];
+    var shared: u8[32] = [0; 32];
     if !x25519(ent[32..], base9[..], srv_pub[..]) || !x25519(ent[32..], peer_pub[..], shared[..]) { return false; }
 
     // Build ServerHello
@@ -1909,8 +1937,8 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
         let cr: u8[15] = [13, 0, 0, 11, 0, 0, 8, 0, 13, 0, 4, 0, 2, 4, 3];
         sflight.append(cr[..]);
     }
-    // 3. Certificate
-    let entry_total = 3 + srv_cert_der.len + 2;
+    // 3. Certificate (RFC 8446 §4.4.2: optional intermediate CA chain cert)
+    let entry_total = 3 + srv_cert_der.len + 2 + (if extra_chain_der.len > 0 { 3 + extra_chain_der.len + 2 } else { 0 });
     sflight.push(11);
     put24(sflight, 1 + 3 + entry_total);
     sflight.push(0); // empty context
@@ -1918,6 +1946,11 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
     put24(sflight, srv_cert_der.len);
     sflight.append(srv_cert_der);
     put16(sflight, 0);
+    if extra_chain_der.len > 0 {
+        put24(sflight, extra_chain_der.len);
+        sflight.append(extra_chain_der);
+        put16(sflight, 0);
+    }
 
     // 4. CertificateVerify (ecdsa_secp256r1_sha256 = 0x0403)
     var tr_cv: u8[>..] = [];
@@ -1967,11 +2000,11 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
 
     // Read Client Handshake Flight (optional Certificate + CertificateVerify + Finished)
     var cplain: u8[>..] = [];
-    var cpos:   i64     = 0;
+    var cpos: i64 = 0;
     var got_cert = !want_mtls;
     var got_cv = true;
-    var cli_pub:  u8[>..] = [];
-    var cand_cn:  u8[>..] = [];
+    var cli_pub: u8[>..] = [];
+    var cand_cn: u8[>..] = [];
     var cand_org: u8[>..] = [];
     var mtls_ok = false;
 
@@ -1999,7 +2032,9 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
                     let cert_len = big(msg, e_off, 3);
                     if e_off + 3 + cert_len > msg.len { return false; }
                     let cli_der = msg[e_off + 3..e_off + 3 + cert_len];
-                    if !x509_verify_signed_by_ca(cli_der, ca_cert_der, true, "", cli_pub, cand_cn, cand_org) { return false; }
+                    let cli_ok = x509_verify_signed_by_ca(cli_der, ca_cert_der, true, "", cli_pub, cand_cn, cand_org) ||
+                                 (prev_ca_der.len > 0 && x509_verify_signed_by_ca(cli_der, prev_ca_der, true, "", cli_pub, cand_cn, cand_org));
+                    if !cli_ok { return false; }
                     got_cv = false;
                 }
                 transcript.append(msg);
@@ -2074,15 +2109,16 @@ fn parse_server_hello_flex(sh: const u8[:], peer_x25519: u8[:]) -> bool {
 }
 
 // Pure-K RFC 8446 TLS 1.3 Client Handshake (verified against ca_cert_der; supports servers sending CertificateRequest for optional mTLS).
-fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], ch: Channel&) -> bool {
+fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], ch: Channel&,
+                          alt_ca_der: const u8[:] = "", insecure_skip_verify: bool = false) -> bool {
     reset(ch);
     var ent: u8[64] = [0; 64];
     if fd <= 0 || !random_bytes(ent[..]) { return false; }
     var base9: u8[32] = [0; 32];
     base9[0] = 9;
-    var cli_pub: u8[32]  = [0; 32];
-    var hello:   u8[>..] = [];
-    if !x25519(ent[32..], base9[..], cli_pub[..]) || !client_hello(host, ent[..32], cli_pub[..], hello, false) { return false; }
+    var cli_pub: u8[32] = [0; 32];
+    var hello: u8[>..] = [];
+    if !x25519(ent[32..], base9[..], cli_pub[..]) || !client_hello(host, ent[..32], cli_pub[..], hello, false, insecure_skip_verify) { return false; }
 
     var pkt: u8[>..] = [];
     pkt.push(22); put16(pkt, 0x0301); put16(pkt, hello.len);
@@ -2114,7 +2150,7 @@ fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], 
     install(hs_tx, c_hs[..]);
 
     var plain: u8[>..] = [];
-    var pos:   i64     = 0;
+    var pos: i64 = 0;
     var got_ee = false;
     var got_cert = false;
     var got_cv = false;
@@ -2151,8 +2187,12 @@ fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], 
                 let srv_der = msg[elen_off + 3..elen_off + 3 + clen];
                 var scn: u8[>..] = []; var sorg: u8[>..] = [];
                 if ca_cert_der.len > 0 {
-                    if !x509_verify_signed_by_ca(srv_der, ca_cert_der, false, host, srv_cert_pub, scn, sorg) { return false; }
-                } else {
+                    var ok_srv = x509_verify_signed_by_ca(srv_der, ca_cert_der, false, host, srv_cert_pub, scn, sorg);
+                    if !ok_srv && alt_ca_der.len > 0 {
+                        ok_srv = x509_verify_signed_by_ca(srv_der, alt_ca_der, false, host, srv_cert_pub, scn, sorg);
+                    }
+                    if !ok_srv && !insecure_skip_verify { return false; }
+                } else if !insecure_skip_verify {
                     return false;
                 }
                 transcript.append(msg);
@@ -2161,14 +2201,18 @@ fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], 
                 if mtype != 15 || mlen < 6 { return false; }
                 let scheme = big(msg, 4, 2);
                 let slen = big(msg, 6, 2);
-                if scheme != 0x0403 || 8 + slen != msg.len { return false; }
-                let cv_h = sha256(transcript[..]);
-                var signed_srv: u8[>..] = [];
-                for _ in 64 { signed_srv.push(32); }
-                signed_srv.append("TLS 1.3, server CertificateVerify");
-                signed_srv.push(0);
-                signed_srv.append(cv_h[..]);
-                if !ecdsa_verify_p256(srv_cert_pub[..], signed_srv[..], msg[8..8 + slen]) { return false; }
+                if 8 + slen != msg.len { return false; }
+                if scheme == 0x0403 && srv_cert_pub.len > 0 {
+                    let cv_h = sha256(transcript[..]);
+                    var signed_srv: u8[>..] = [];
+                    for _ in 64 { signed_srv.push(32); }
+                    signed_srv.append("TLS 1.3, server CertificateVerify");
+                    signed_srv.push(0);
+                    signed_srv.append(cv_h[..]);
+                    if !ecdsa_verify_p256(srv_cert_pub[..], signed_srv[..], msg[8..8 + slen]) { return false; }
+                } else if !insecure_skip_verify {
+                    return false;
+                }
                 transcript.append(msg);
                 got_cv = true;
             } else {
