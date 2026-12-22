@@ -105,7 +105,8 @@ fn tls_mock_server(mode: const u8[:], port_s: const u8[:]) {
 
     let port, ok = parse_int(port_s); assert(ok);
     let l = net::listen_tcp("127.0.0.1", port as i32); assert(l > 0); defer net::close(l);
-    write_stderr("READY\n");
+    write_stderr(str("READY ", net::local_port(l), "\n"));
+    flush_stderr();
     let peer = net::accept(l, 3000); assert(peer > 0); defer net::close(peer);
     assert(net::set_timeout(peer, 2000, 2000));
     var ch_rec = str("");
@@ -321,11 +322,54 @@ fn extra_tls_checks(example_leaf: const u8[:], example_key: const u8[:]) {
     var gt_sp = crypto_x509::Span { 0, 0, 17 };
     assert(crypto_x509::cert_time("\x18\x0f20550101000000Z", gt_sp) == 20550101000000);
     // 6. Real loopback TLS 1.3 handshakes: mutual_h2 (Ed25519 srv + P-256 cli), handshake (P-256 srv), tls13_client_handshake_mtls (P-256 mTLS) & bad
+    // Keep compilation outside the peer's readiness deadline. A native test
+    // can execute itself. Under the JIT, build one isolated peer for all modes.
+    let argv = args();
+    var exe = str(argv[0]);
+    var tmp: u8[>..] = [];
+    defer { if tmp.len > 0 { let _ = remove_dir_all(tmp[..]); } }
+    if ends_with(exe[..], ".k") {
+        assert(create_temp_dir("tls-peer-", tmp));
+        let output = str(tmp[..], "/peer");
+        let build = proc_spawn_ex(str("k\0build\0--offline\0--locked\0--debug\0", exe[..],
+                                      "\0-o\0", output[..], "\0\0"), "", "", true, "", false, false);
+        assert(build > 0);
+        let code = proc_wait(build);
+        proc_close(build);
+        assert(code == 0);
+        exe.clear();
+        exe.append(output[..]);
+    }
     for mode in ["--tls-ed", "--tls-p256", "--tls-p256-mtls", "--tls-p256-bad", "--tls-bad"] {
-        let probe = net::listen_tcp("127.0.0.1", 0); assert(probe > 0); let bport = net::local_port(probe); net::close(probe);
-        let ch = proc_spawn_ex(str("k\0run\0tests/e2e.k\0--\0", mode, "\0", bport, "\0\0"), "", "", true, "", false, true); assert(ch > 0);
+        // Bind once in the peer. The announced port stays reserved until close.
+        let ch = proc_spawn_ex(str(exe[..], "\0", mode, "\0", 0, "\0\0"), "", "", true, "", false, true);
+        assert(ch > 0);
         var rdy = str("");
-        for tk in 200 { if (proc_poll(ch, 20) & 2) != 0 { let rn = proc_read_err(ch, rdy, 64); if rn > 0 && find(rdy, "READY") >= 0 { break; } } }
+        var bport: i32 = 0;
+        for tk in 200 {
+            let status = proc_poll(ch, 20);
+            if status < 0 { break; }
+            if (status & 2) != 0 {
+                let n = proc_read_err(ch, rdy, 64);
+                if n <= 0 { break; }
+                let end = find(rdy[..], "\n");
+                if end >= 0 {
+                    if starts_with(rdy[..], "READY ") && end > 6 {
+                        let port, ok = parse_int(rdy[6..end]);
+                        if ok && port > 0 && port <= 65535 { bport = port as! i32; }
+                    }
+                    break;
+                }
+            }
+            if (status & 4) != 0 { break; }
+        }
+        if bport <= 0 {
+            let _ = proc_kill(ch, 9);
+            let _ = proc_wait(ch);
+            proc_close(ch);
+            write_stderr(str("peer failed to listen: ", mode, " ", rdy[..], "\n"));
+        }
+        assert(bport > 0);
         let fd = net::connect_tcp("127.0.0.1", bport, 2000); assert(fd > 0);
         assert(net::set_timeout(fd, 2000, 2000));
         var chan = crypto_tls::Channel { .. };
@@ -348,7 +392,8 @@ fn extra_tls_checks(example_leaf: const u8[:], example_key: const u8[:]) {
             assert(!crypto_tls::handshake(fd, "localhost", tr_bad, 20270101000000, chan));
         }
         net::close(fd);
-        proc_wait(ch); proc_close(ch);
+        let peer_status = proc_wait(ch); proc_close(ch);
+        assert(peer_status == 0);
     }
     // 4. Exercise client_hello(allow_rsa=true) and receive() post-handshake skip / alert reject / 16-record limit
     var h_std = str(""); var h_rsa = str("");
