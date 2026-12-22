@@ -70,3 +70,7 @@ This package follows [SemVer 2.0.0](https://semver.org/) and the [K Ecosystem Ve
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+## Native interoperability check
+
+Run `make test` with OpenSSL and Python 3 available. The loopback fixture runs from a compiled binary and announces the port it actually owns. Separately, `make interop` starts an independent OpenSSL HTTPS server for each of four cases. Two cases require authenticated HTTP responses over TLS 1.3 and mutual TLS. The other two check refusal of an absent client certificate and a mismatched host name. Temporary certificates, keys and binaries are discarded after the run. These checks do not measure line coverage.
