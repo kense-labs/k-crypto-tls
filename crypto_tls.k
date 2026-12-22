@@ -1647,6 +1647,29 @@ fn x509_host_matches(exts: const u8[:], cn: const u8[:], host: const u8[:]) -> b
     return cn == host;
 }
 
+fn x509_is_ca_true(exts: const u8[:]) -> bool {
+    // Match OID 2.5.29.19 (BasicConstraints) whose OCTET STRING contains SEQUENCE { BOOLEAN TRUE, ... }
+    // Handles both CA:TRUE without pathlen (30 03 01 01 ff) and CA:TRUE with pathLenConstraint (30 06 01 01 ff 02 01 N).
+    let bc_oid: u8[5] = [0x06, 0x03, 0x55, 0x1d, 0x13];
+    if exts.len < 12 { return false; }
+    for i in exts.len - 11 {
+        var matched = true;
+        for j in 5 { if exts[i + j] != bc_oid[j] { matched = false; break; } }
+        if !matched { continue; }
+        var p = i + 5;
+        // Optional critical BOOLEAN (01 01 ff)
+        if p + 3 <= exts.len && exts[p] == 0x01 && exts[p + 1] == 0x01 { p += 3; }
+        // OCTET STRING (04 <len>) wrapping SEQUENCE (30 <slen> 01 01 ff ...)
+        if p + 7 <= exts.len && exts[p] == 0x04 && exts[p + 2] == 0x30 {
+            let slen = exts[p + 3] as i64;
+            if slen >= 3 && p + 4 + slen <= exts.len && exts[p + 4] == 0x01 && exts[p + 5] == 0x01 && exts[p + 6] == 0xff {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
                             want_client_auth: bool, expected_host: const u8[:],
                             leaf_pub_out: u8[>..]&, cn_out: u8[>..]&, org_out: u8[>..]&) -> bool {
@@ -1666,10 +1689,9 @@ fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
 
     // 1. Issuer DN must match CA Subject DN
     if lf_iss.len == 0 || lf_iss[..] != ca_sub[..] { return false; }
-    // 2. BasicConstraints: CA must be CA:TRUE, leaf must NOT be CA:TRUE
-    let bc_ca_true: u8[5] = [0x30, 0x03, 0x01, 0x01, 0xff];
-    if !x509_has_bytes(ca_exts[..], bc_ca_true[..]) { return false; }
-    if x509_has_bytes(lf_exts[..], bc_ca_true[..]) { return false; }
+    // 2. BasicConstraints: CA must be CA:TRUE (with or without pathLenConstraint), leaf must NOT be CA:TRUE
+    if !x509_is_ca_true(ca_exts[..]) { return false; }
+    if x509_is_ca_true(lf_exts[..]) { return false; }
     // 3. EKU enforcement (clientAuth vs serverAuth)
     let eku_srv: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
     let eku_cli: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
@@ -2108,9 +2130,11 @@ fn parse_server_hello_flex(sh: const u8[:], peer_x25519: u8[:]) -> bool {
     return has_v && has_ks;
 }
 
-// Pure-K RFC 8446 TLS 1.3 Client Handshake (verified against ca_cert_der; supports servers sending CertificateRequest for optional mTLS).
-fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], ch: Channel&,
-                          alt_ca_der: const u8[:] = "", insecure_skip_verify: bool = false) -> bool {
+// Pure-K RFC 8446 TLS 1.3 Client Handshake (shared core for server-auth and mutual TLS).
+fn tls13_client_handshake_inner(fd: i64, host: const u8[:], ca_cert_der: const u8[:],
+                                cli_cert_der: const u8[:], cli_key_sec1: const u8[:],
+                                ch: Channel&, alt_ca_der: const u8[:],
+                                insecure_skip_verify: bool) -> bool {
     reset(ch);
     var ent: u8[64] = [0; 64];
     if fd <= 0 || !random_bytes(ent[..]) { return false; }
@@ -2231,12 +2255,16 @@ fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], 
                 let c_ap = derive(master[..], "c ap traffic", full_srv[..], 32);
                 let s_ap = derive(master[..], "s ap traffic", full_srv[..], 32);
 
-                // Send client flight: empty Certificate (if requested) + Finished
+                // Send client flight: Certificate + CertificateVerify (if requested and supplied) or empty Certificate + Finished
                 var cflight: u8[>..] = [];
                 if saw_cert_req {
-                    let empty_cert: u8[8] = [11, 0, 0, 4, 0, 0, 0, 0];
-                    cflight.append(empty_cert[..]);
-                    transcript.append(empty_cert[..]);
+                    if cli_cert_der.len > 0 || cli_key_sec1.len > 0 {
+                        if !client_proof(cli_cert_der, cli_key_sec1, transcript, cflight) { return false; }
+                    } else {
+                        let empty_cert: u8[8] = [11, 0, 0, 4, 0, 0, 0, 0];
+                        cflight.append(empty_cert[..]);
+                        transcript.append(empty_cert[..]);
+                    }
                 }
                 let c_fk = derive(c_hs[..], "finished", "", 32);
                 let c_fh = sha256(transcript[..]);
@@ -2252,4 +2280,18 @@ fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], 
         }
     }
     return false;
+}
+
+// Pure-K RFC 8446 TLS 1.3 Client Handshake (verified against ca_cert_der; sends empty Certificate if server requests optional mTLS).
+fn tls13_client_handshake(fd: i64, host: const u8[:], ca_cert_der: const u8[:], ch: Channel&,
+                          alt_ca_der: const u8[:] = "", insecure_skip_verify: bool = false) -> bool {
+    return tls13_client_handshake_inner(fd, host, ca_cert_der, "", "", ch, alt_ca_der, insecure_skip_verify);
+}
+
+// Pure-K RFC 8446 TLS 1.3 Mutual TLS Client Handshake (sends P-256 or Ed25519 Certificate + CertificateVerify when server sends CertificateRequest).
+fn tls13_client_handshake_mtls(fd: i64, host: const u8[:], ca_cert_der: const u8[:],
+                               cli_cert_der: const u8[:], cli_key_sec1: const u8[:],
+                               ch: Channel&, alt_ca_der: const u8[:] = "",
+                               insecure_skip_verify: bool = false) -> bool {
+    return tls13_client_handshake_inner(fd, host, ca_cert_der, cli_cert_der, cli_key_sec1, ch, alt_ca_der, insecure_skip_verify);
 }

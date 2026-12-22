@@ -8,7 +8,7 @@ import os;
 
 fn main() {
     let av = args();
-    if av.len == 3 && (av[1] == "--tls-ed" || av[1] == "--tls-p256" || av[1] == "--tls-bad" || av[1] == "--tls-p256-bad") {
+    if av.len == 3 && (av[1] == "--tls-ed" || av[1] == "--tls-p256" || av[1] == "--tls-p256-mtls" || av[1] == "--tls-bad" || av[1] == "--tls-p256-bad") {
         tls_mock_server(av[1], av[2]);
         return;
     }
@@ -171,6 +171,9 @@ fn tls_mock_server(mode: const u8[:], port_s: const u8[:]) {
         flight.append("\x08\x00\x00\x0b\x00\x09\x00\x10\x00\x05\x00\x03\x02h2");
         // CertificateRequest asking for 0x0403 (P-256) with ext 13 + 50 + 47 + 5
         flight.append("\x0d\x00\x00\x20\x00\x00\x1d\x00\x0d\x00\x04\x00\x02\x04\x03\x00\x32\x00\x04\x00\x02\x04\x03\x00\x2f\x00\x05\x00\x03\x00\x01x\x00\x05\x00\x00");
+    } else if mode == "--tls-p256-mtls" {
+        flight.append("\x08\x00\x00\x02\x00\x00");
+        flight.append("\x0d\x00\x00\x0b\x00\x00\x09\x00\x0d\x00\x04\x00\x02\x04\x03");
     } else {
         flight.append("\x08\x00\x00\x02\x00\x00");
     }
@@ -223,6 +226,24 @@ fn tls_mock_server(mode: const u8[:], port_s: const u8[:]) {
     if mode == "--tls-p256-bad" { return; }
     var cfin = str("");
     assert(crypto_tls::receive_record(peer, cfin));
+    if mode == "--tls-p256-mtls" {
+        var cplain = str("");
+        assert(crypto_tls::decrypt(cli_hs, cfin, 22, cplain));
+        // Must contain non-empty Certificate (type 11), CertificateVerify (type 15), and Finished (type 20)
+        assert(cplain.len > 40 && cplain[0] == 11);
+        let ccert_len = crypto_tls::big(cplain, 1, 3);
+        assert(ccert_len > 20 && 4 + ccert_len + 4 <= cplain.len);
+        let cv_off = 4 + ccert_len;
+        assert(cplain[cv_off] == 15);
+        let cv_len = crypto_tls::big(cplain, cv_off + 1, 3);
+        let fin_off = cv_off + 4 + cv_len;
+        assert(fin_off + 36 == cplain.len && cplain[fin_off] == 20);
+        var tr_cli = str(tr);
+        tr_cli.append(cplain[..fin_off]);
+        let cfk = crypto_tls::derive(chs, "finished", "", 32);
+        let exp_cfin = crypto_tls::auth(cfk, crypto_tls::sha256(tr_cli));
+        assert(cplain[fin_off + 4..fin_off + 36] == exp_cfin[..]);
+    }
     let full = crypto_tls::sha256(tr);
     let next = crypto_tls::derive(hand, "derived", empty, 32);
     let master = crypto_tls::auth(next, zeros);
@@ -299,8 +320,8 @@ fn extra_tls_checks(example_leaf: const u8[:], example_key: const u8[:]) {
 
     var gt_sp = crypto_x509::Span { 0, 0, 17 };
     assert(crypto_x509::cert_time("\x18\x0f20550101000000Z", gt_sp) == 20550101000000);
-    // 6. Real loopback TLS 1.3 handshakes: mutual_h2 (Ed25519 srv + P-256 cli) & handshake (P-256 srv) & bad
-    for mode in ["--tls-ed", "--tls-p256", "--tls-p256-bad", "--tls-bad"] {
+    // 6. Real loopback TLS 1.3 handshakes: mutual_h2 (Ed25519 srv + P-256 cli), handshake (P-256 srv), tls13_client_handshake_mtls (P-256 mTLS) & bad
+    for mode in ["--tls-ed", "--tls-p256", "--tls-p256-mtls", "--tls-p256-bad", "--tls-bad"] {
         let probe = net::listen_tcp("127.0.0.1", 0); assert(probe > 0); let bport = net::local_port(probe); net::close(probe);
         let ch = proc_spawn_ex(str("k\0run\0tests/e2e.k\0--\0", mode, "\0", bport, "\0\0"), "", "", true, "", false, true); assert(ch > 0);
         var rdy = str("");
@@ -316,6 +337,11 @@ fn extra_tls_checks(example_leaf: const u8[:], example_key: const u8[:]) {
         } else if mode == "--tls-p256" {
             assert(crypto_tls::handshake(fd, "localhost", CA_DER, 20270101000000, chan));
             var got = str(""); assert(crypto_tls::receive(fd, chan, got) && got[..] == "pong");
+            assert(crypto_tls::shutdown(fd, chan));
+        } else if mode == "--tls-p256-mtls" {
+            assert(crypto_tls::tls13_client_handshake_mtls(fd, "localhost", CA_DER, example_leaf, example_key, chan));
+            var got = str(""); assert(crypto_tls::receive(fd, chan, got) && got[..] == "pong");
+            assert(crypto_tls::send(fd, chan, "mtls-ping"));
             assert(crypto_tls::shutdown(fd, chan));
         } else {
             let tr_bad = if mode == "--tls-p256-bad" { CA_DER } else { ED_PUB };
