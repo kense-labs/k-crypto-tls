@@ -2097,6 +2097,19 @@ struct TlsServerIdentity {
     ticket_aad: u8[84] = [0; 84],
 }
 
+// Per-OS-worker cached 2x4-bit fixed-base comb for the active CA public key (kept out of async frames).
+var g_ca_comb = crypto_ecdsa::VerifyComb { .. };
+var g_ca_comb_x: u64[8] = [0; 8];
+var g_ca_comb_y: u64[8] = [0; 8];
+
+fn ca_comb_matches(pk: const crypto_ecdsa::PublicKey&) -> bool {
+    if !g_ca_comb.active { return false; }
+    for i in 8 {
+        if g_ca_comb_x[i] != pk.point.x.w[i] || g_ca_comb_y[i] != pk.point.y.w[i] { return false; }
+    }
+    return true;
+}
+
 // Pre-validate server P-256 signing key (d*G == pub), pre-parse CA metadata, and precompute ticket AAD once.
 fn tls_server_identity_init(srv_cert_der: const u8[:], srv_sec1_key: const u8[:],
                             ca_cert_der: const u8[:], out: TlsServerIdentity&) -> bool {
@@ -2158,6 +2171,17 @@ fn x509_verify_signed_by_cached_ca_exp(leaf_der: const u8[:], id: const TlsServe
     } else {
         if !x509_has_bytes(lf_exts[..], eku_srv[..]) { return false; }
         if expected_host.len > 0 && !x509_host_matches(lf_exts[..], cn_out[..], expected_host) { return false; }
+    }
+    if !ca_comb_matches(id.ca_pk) {
+        if crypto_ecdsa::init_verify_comb(id.ca_pk, g_ca_comb) {
+            for i in 8 {
+                g_ca_comb_x[i] = id.ca_pk.point.x.w[i];
+                g_ca_comb_y[i] = id.ca_pk.point.y.w[i];
+            }
+        }
+    }
+    if ca_comb_matches(id.ca_pk) {
+        return crypto_ecdsa::verify_ecdsa_comb(g_ca_comb, "ECDSA-P256-SHA256-DER", leaf_der[lf_t0..lf_t1], lf_sig[..]) == 0;
     }
     return crypto_ecdsa::verify_ecdsa(id.ca_pk, "ECDSA-P256-SHA256-DER", leaf_der[lf_t0..lf_t1], lf_sig[..]) == 0;
 }

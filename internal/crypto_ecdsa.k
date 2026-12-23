@@ -6,6 +6,13 @@ import .p256_table;
 import .digest_sha2;
 struct Point { x: modular::Num = modular::Num { .. }, y: modular::Num = modular::Num { .. }, z: modular::Num = modular::Num { .. } }
 struct PublicKey { point: Point = Point { .. }, active: bool = false }
+struct VerifyComb {
+    c0x: modular::Num[15] = [modular::Num { .. }; 15],
+    c0y: modular::Num[15] = [modular::Num { .. }; 15],
+    c1x: modular::Num[15] = [modular::Num { .. }; 15],
+    c1y: modular::Num[15] = [modular::Num { .. }; 15],
+    active: bool = false,
+}
 struct SigningKey { secret: u8[32] = [0; 32], d: modular::Num = modular::Num { .. }, active: bool = false }
 fn ecdsa_diagnostic(rc: i64) -> const u8[:] { if rc == 0 { return "ok"; } if rc == 1 { return "invalid P-256 public key"; } if rc == 2 { return "unsupported algorithm"; } if rc == 3 { return "invalid signature encoding"; } return "signature mismatch"; }
 inline fn prime() -> modular::Field {
@@ -648,6 +655,139 @@ fn verify_ecdsa(key: const PublicKey&, algorithm: const u8[:], message: const u8
             }
         }
         bit_idx -= 1;
+    }
+    if p256_zero(sum.z) { return 4; }
+    var sz2 = modular::Num { .. }; var sz2_inv = modular::Num { .. }; var xm = modular::Num { .. }; var x = modular::Num { .. };
+    p256_mul(sum.z, sum.z, sz2);
+    mod_inverse_public(f.modulus, sz2, sz2_inv);
+    p256_mul(sum.x, sz2_inv, xm);
+    p256_mul(xm, f.r2, x);
+    if modular::cmp(x, n.modulus, 8) >= 0 { x = modular::sub_raw(x, n.modulus, 8); }
+    return if modular::cmp(x, r, 8) == 0 { 0 } else { 4 };
+}
+
+fn batch_affine_points(pts: Point[:], count: i64, one: const modular::Num&) -> bool {
+    if count <= 0 || count > 30 { return false; }
+    var zprod: modular::Num[30] = [modular::Num { .. }; 30];
+    zprod[0] = pts[0].z;
+    for i in 1..count { p256_mul(zprod[i - 1], pts[i].z, zprod[i]); }
+    if p256_zero(zprod[count - 1]) { return false; }
+    var zinv = modular::Num { .. };
+    prime_inverse_into(zprod[count - 1], zinv);
+    var zi = modular::Num { .. }; var z2 = modular::Num { .. }; var z3 = modular::Num { .. };
+    var nx = modular::Num { .. }; var ny = modular::Num { .. }; var next_zinv = modular::Num { .. };
+    var k: i64 = count - 1;
+    while k >= 0 {
+        if k > 0 { p256_mul(zinv, zprod[k - 1], zi); } else { zi = zinv; }
+        p256_mul(zinv, pts[k].z, next_zinv);
+        zinv = next_zinv;
+        p256_mul(zi, zi, z2);
+        p256_mul(z2, zi, z3);
+        p256_mul(pts[k].x, z2, nx);
+        p256_mul(pts[k].y, z3, ny);
+        pts[k].x = nx;
+        pts[k].y = ny;
+        pts[k].z = one;
+        k -= 1;
+    }
+    return true;
+}
+
+// Precompute 2x4-bit fixed-base comb (30 affine points) for a trusted CA public key.
+fn init_verify_comb(key: const PublicKey&, out: VerifyComb&) -> bool {
+    out = VerifyComb { .. };
+    if !key.active { return false; }
+    let f = prime();
+    var base: Point[8] = [Point { .. }; 8];
+    base[0] = key.point;
+    for k in 1..8 {
+        var cur = base[k - 1];
+        for _ in 32 { double_point_in(cur); }
+        base[k] = cur;
+    }
+    if !batch_affine_points(base[1..8], 7, f.one) { return false; }
+    var pts: Point[30] = [Point { .. }; 30];
+    // Comb 0: bits {0, 64, 128, 192} -> base[0, 2, 4, 6]
+    pts[0] = base[0]; pts[1] = base[2]; pts[3] = base[4]; pts[7] = base[6];
+    for m in 1..16 {
+        let lo = m & (0 - m);
+        if lo != m {
+            var acc = pts[(m ^ lo) - 1];
+            plus_affine_in(acc, pts[lo - 1]);
+            pts[m - 1] = acc;
+        }
+    }
+    // Comb 1: bits {32, 96, 160, 224} -> base[1, 3, 5, 7]
+    pts[15] = base[1]; pts[16] = base[3]; pts[18] = base[5]; pts[22] = base[7];
+    for m in 1..16 {
+        let lo = m & (0 - m);
+        if lo != m {
+            var acc = pts[15 + (m ^ lo) - 1];
+            plus_affine_in(acc, pts[15 + lo - 1]);
+            pts[15 + m - 1] = acc;
+        }
+    }
+    if !batch_affine_points(pts[..], 30, f.one) { return false; }
+    for i in 15 {
+        out.c0x[i] = pts[i].x;
+        out.c0y[i] = pts[i].y;
+        out.c1x[i] = pts[15 + i].x;
+        out.c1y[i] = pts[15 + i].y;
+    }
+    out.active = true;
+    return true;
+}
+
+inline fn num_bit(a: const modular::Num&, pos: i64) -> i64 {
+    return ((a.w[(pos >> 5) & 7] >> (pos & 31)) & 1) as i64;
+}
+
+// Fast P-256 verification against a precomputed fixed-base comb (32 doublings + ~120 mixed adds).
+fn verify_ecdsa_comb(comb: const VerifyComb&, algorithm: const u8[:], message: const u8[:], signature: const u8[:]) -> i64 {
+    if !comb.active { return 1; }
+    var r = modular::Num { .. }; var s = modular::Num { .. };
+    if algorithm == "ES256" {
+        if signature.len != 64 { return 3; } r = modular::load(signature[0..32]); s = modular::load(signature[32..64]);
+    } else if algorithm == "ECDSA-P256-SHA256-DER" {
+        if signature.len < 8 || signature.len > 72 || signature[0] != 48 || signature[1] != signature.len - 2 { return 3; }
+        var p = 2; if !integer(signature, p, r) || !integer(signature, p, s) || p != signature.len { return 3; }
+    } else { return 2; }
+    let n = order(); if modular::zero(r, 8) || modular::zero(s, 8) || modular::cmp(r, n.modulus, 8) >= 0 || modular::cmp(s, n.modulus, 8) >= 0 { return 3; }
+    let hash = digest_sha2::sha256(message); var z = modular::load(hash[..]);
+    if modular::cmp(z, n.modulus, 8) >= 0 { z = modular::sub_raw(z, n.modulus, 8); }
+    var sinv = modular::Num { .. };
+    mod_inverse_public(n.modulus, s, sinv);
+    var w = modular::Num { .. };
+    modular::mul_into(n, sinv, n.r2, w);
+    var a = modular::Num { .. }; var b = modular::Num { .. };
+    modular::mul_into(n, w, z, a);
+    modular::mul_into(n, w, r, b);
+    let f = prime();
+    var sum = Point { .. };
+    var pt = Point { z: f.one };
+    var bit: i64 = 31;
+    while bit >= 0 {
+        if !p256_zero(sum.z) { double_point_in(sum); }
+        let m1 = num_bit(b, bit + 32) | (num_bit(b, bit + 96) << 1) | (num_bit(b, bit + 160) << 2) | (num_bit(b, bit + 224) << 3);
+        if m1 != 0 {
+            pt.x = comb.c1x[m1 - 1];
+            pt.y = comb.c1y[m1 - 1];
+            plus_affine_in(sum, pt);
+        }
+        let m0 = num_bit(b, bit) | (num_bit(b, bit + 64) << 1) | (num_bit(b, bit + 128) << 2) | (num_bit(b, bit + 192) << 3);
+        if m0 != 0 {
+            pt.x = comb.c0x[m0 - 1];
+            pt.y = comb.c0y[m0 - 1];
+            plus_affine_in(sum, pt);
+        }
+        bit -= 1;
+    }
+    for row in 64 {
+        let digit = ((a.w[row >> 3] >> ((row & 7) << 2)) & 15) as i64;
+        if digit != 0 {
+            generator_digit_public_into(f, row, digit, false, pt);
+            plus_affine_in(sum, pt);
+        }
     }
     if p256_zero(sum.z) { return 4; }
     var sz2 = modular::Num { .. }; var sz2_inv = modular::Num { .. }; var xm = modular::Num { .. }; var x = modular::Num { .. };
