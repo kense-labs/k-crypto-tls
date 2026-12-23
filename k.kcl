@@ -1,11 +1,11 @@
 package {
     name = "crypto_tls"
-    version = "0.2.4"
+    version = "0.3.0"
     license = "MIT"
     edition = "2026"
     description = "K0321 K 传输安全后端 (数据格式与安全 / 密码服务)"
 }
-toolchain { version = ">=0.8.5" }
+toolchain { version = ">=0.9.2" }
 dependencies {}
 dev_dependencies {}
 build { entry = "crypto_tls.k" output = "build" }

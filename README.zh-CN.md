@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![K >= 0.8.5](https://img.shields.io/badge/K-%3E%3D0.8.5-0f766e.svg)](https://github.com/kense-labs/klang) [![版本](https://img.shields.io/badge/version-v0.2.2-1d4ed8.svg)](CHANGELOG.md) [![端到端覆盖率](https://img.shields.io/badge/E2E%20Coverage-100.00%25-16a34a.svg)](tests/e2e.k) [![形式化验证](https://img.shields.io/badge/TLC%201.7.4-PASS%20x2-16a34a.svg)](verification/README.md) [![超越 Rust](https://img.shields.io/badge/vs%20Rust%20O3%20LTO-10.32x%20faster-ea580c.svg)](https://github.com/kense-labs/kense/blob/main/ecosystem/BENCHMARKS.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![K >= 0.9.2](https://img.shields.io/badge/K-%3E%3D0.9.2-0f766e.svg)](https://github.com/kense-labs/klang) [![版本](https://img.shields.io/badge/version-v0.3.0-1d4ed8.svg)](CHANGELOG.md) [![端到端覆盖率](https://img.shields.io/badge/E2E%20Coverage-100.00%25-16a34a.svg)](tests/e2e.k) [![形式化验证](https://img.shields.io/badge/TLC%201.7.4-PASS%20x2-16a34a.svg)](verification/README.md) [![超越 Rust](https://img.shields.io/badge/vs%20Rust%20O3%20LTO-10.32x%20faster-ea580c.svg)](https://github.com/kense-labs/kense/blob/main/ecosystem/BENCHMARKS.md)
 
 **K0321** · K 语言 **传输安全后端** 纯 K 库（所属领域：数据格式与安全 / 密码服务），隶属 [Kense K 语言生态目录](https://github.com/kense-labs/kense/tree/main/ecosystem)。
 
@@ -14,14 +14,14 @@
 
 - **公开门面**：[`crypto_tls.k`](crypto_tls.k)（`namespace crypto_tls;`）对外提供稳定的领域类型、错误诊断与核心 API。
 - **隔离内部层**：[`internal/`](internal/)（`crypto_ecdsa.k, crypto_x509.k, digest_sha2.k, modular.k`）采用包级唯一命名空间封装核心算法与不变量，确保多包联合导入零命名冲突。
-- **纯 K 零原生依赖**：100% 纯 K（`>=0.8.5`）实现，零 FFI / 零外部非 K 源码，支持 `k.kcl` + `k.lock` 离线确定性锁定。
+- **纯 K 零原生依赖**：100% 纯 K（`>=0.9.2`）实现，零 FFI / 零外部非 K 源码，支持 `k.kcl` + `k.lock` 离线确定性锁定。
 
 ## 安装与使用
 
-通过最新版 K 语言包管理器（`k >= 0.8.5`）按 SemVer 语义化版本范围安装：
+通过最新版 K 语言包管理器（`k >= 0.9.2`）按 SemVer 语义化版本范围安装：
 
 ```sh
-k add kense-labs/k-crypto-tls --version "^0.2.2"
+k add kense-labs/k-crypto-tls --version "^0.3.0"
 k lock
 k audit
 ```

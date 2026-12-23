@@ -1,5 +1,3 @@
 K_VERIFY_LOCK_V1
 FN	crypto_ecdsa::window_offset	none	31716b2656a3536f5c472d4216eade67992032ba31b3a568ec4d11a399d49161	flags=none|req:valid_row=((crypto_ecdsa::row >= 0) && (crypto_ecdsa::row < 64))|req:valid_column=((crypto_ecdsa::column >= 0) && (crypto_ecdsa::column < 15))|ens:aligned=(crypto_ecdsa::result == ((crypto_ecdsa::row * 240) + (crypto_ecdsa::column * 16)))|ens:bounded=((crypto_ecdsa::result >= 0) && ((crypto_ecdsa::result + 15) < 15360))
-FFI	clock_ns
-FFI	bits_detail::rotr32
-BUNDLE_SHA256	1bc4a21e42afd033d468aace55126595127cca65302ca91fdc9cb91a094f8789
+BUNDLE_SHA256	fd4517fb0766d7f21bd0c783effab777ce360a9e1bbaf125673277e70b6b95a3

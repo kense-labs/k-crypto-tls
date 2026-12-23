@@ -2,6 +2,13 @@
 
 All notable changes to `k-crypto-tls` follow [SemVer 2.0.0](https://semver.org/) and the K ecosystem versioning policy.
 
+## [0.3.0] - Unreleased
+
+- Require K 0.9.2 or later for production contracts. The 0.2 series remains available for older compilers.
+- Use a 60 KiB public P-256 table and fixed-order selection for the two generator multiplications in signing. Keep key matching, nonce retries and post-signature verification.
+- Add `make verify-p256` to compare all 960 points with OpenSSL, replay 256 deterministic signatures and check the K index contract and five Z3 arithmetic properties.
+- Verification covers the stated properties only. It does not certify constant-time machine code or all operations in the TLS stack.
+
 ## [0.2.2] - 2026-12-21
 
 ### Performance & Verification

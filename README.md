@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![K >= 0.8.5](https://img.shields.io/badge/K-%3E%3D0.8.5-0f766e.svg)](https://github.com/kense-labs/klang) [![Version](https://img.shields.io/badge/version-v0.2.2-1d4ed8.svg)](CHANGELOG.md) [![E2E Coverage](https://img.shields.io/badge/E2E%20Coverage-100.00%25-16a34a.svg)](tests/e2e.k) [![TLC Verified](https://img.shields.io/badge/TLC%201.7.4-PASS%20x2-16a34a.svg)](verification/README.md) [![vs Rust](https://img.shields.io/badge/vs%20Rust%20O3%20LTO-10.32x%20faster-ea580c.svg)](https://github.com/kense-labs/kense/blob/main/ecosystem/BENCHMARKS.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![K >= 0.9.2](https://img.shields.io/badge/K-%3E%3D0.9.2-0f766e.svg)](https://github.com/kense-labs/klang) [![Version](https://img.shields.io/badge/version-v0.3.0-1d4ed8.svg)](CHANGELOG.md) [![E2E Coverage](https://img.shields.io/badge/E2E%20Coverage-100.00%25-16a34a.svg)](tests/e2e.k) [![TLC Verified](https://img.shields.io/badge/TLC%201.7.4-PASS%20x2-16a34a.svg)](verification/README.md) [![vs Rust](https://img.shields.io/badge/vs%20Rust%20O3%20LTO-10.32x%20faster-ea580c.svg)](https://github.com/kense-labs/kense/blob/main/ecosystem/BENCHMARKS.md)
 
 **K0321** · Pure-K **传输安全后端** library (`数据格式与安全 / 密码服务`) for the [Kense K Language Ecosystem](https://github.com/kense-labs/kense/tree/main/ecosystem).
 
@@ -14,14 +14,14 @@ English | [简体中文](README.zh-CN.md)
 
 - **Public Facade**: [`crypto_tls.k`](crypto_tls.k) (`namespace crypto_tls;`) exposes stable domain types, diagnostics, and primary APIs.
 - **Isolated Internals**: [`internal/`](internal/) (`crypto_ecdsa.k, crypto_x509.k, digest_sha2.k, modular.k`) encapsulates core algorithms and invariants in package-scoped namespaces for collision-free multi-package imports.
-- **Zero Native/FFI Dependencies**: 100% pure K (`>=0.8.5`), offline-lockable via `k.kcl` + `k.lock`.
+- **Zero Native/FFI Dependencies**: 100% pure K (`>=0.9.2`), offline-lockable via `k.kcl` + `k.lock`.
 
 ## Installation & Usage
 
-Install via the K package manager (`k >= 0.8.5`) with SemVer range resolution:
+Install via the K package manager (`k >= 0.9.2`) with SemVer range resolution:
 
 ```sh
-k add kense-labs/k-crypto-tls --version "^0.2.2"
+k add kense-labs/k-crypto-tls --version "^0.3.0"
 k lock
 k audit
 ```
