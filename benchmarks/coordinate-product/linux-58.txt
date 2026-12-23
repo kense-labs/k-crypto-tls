@@ -1,0 +1,37 @@
+cea0e63b41abc2729e6b09aeeef084ab6f6a0a50bfd1f6f60c9038397ac57375  before/build/bench
+e8ccf6f6d32d4328322baa40ab184e3f2ef229a524fc1853e795beb1a1c3a6c6  after/build/bench
+15075cdc30be493b7139b73d9fc2adb17be9dd78658cea4171e5d71cb02a76fe  before/internal/modular.k
+2c11a65ab163fe62feffb08613935903ffe27172efc3d8ceb82f3404236ae0a9  after/internal/modular.k
+f8116bd7c88c485fab8f06942370d1263891f18f20d33b98324c2cfefad52486  after/internal/crypto_ecdsa.k
+before
+signatures=256 bytes=18202 ns/signature=1232870
+verified=256 rejected=256 ns/verification=813937
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1240836
+verified=256 rejected=256 ns/verification=881162
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1248549
+verified=256 rejected=256 ns/verification=853597
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1140177
+verified=256 rejected=256 ns/verification=808580
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1237818
+verified=256 rejected=256 ns/verification=828046
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1127966
+verified=256 rejected=256 ns/verification=783512
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1173002
+verified=256 rejected=256 ns/verification=794185
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1223239
+verified=256 rejected=256 ns/verification=878494
+after/signatures.der: OK

@@ -1,0 +1,85 @@
+cea0e63b41abc2729e6b09aeeef084ab6f6a0a50bfd1f6f60c9038397ac57375  before/build/bench
+b5380efce25ee7c5c060b3ac619029897f13616c6e27dfd19639da3d2233555b  after/build/bench
+15075cdc30be493b7139b73d9fc2adb17be9dd78658cea4171e5d71cb02a76fe  before/internal/modular.k
+e04a2e34428744f715b7647e109e9d58697642524ba993ba75d2adf1ac964511  after/internal/modular.k
+91833ded6105cf9d9f023cdcaa6fa554a499b8e93b593c39204d783c4710eb48  after/internal/crypto_ecdsa.k
+before
+signatures=256 bytes=18202 ns/signature=1128196
+verified=256 rejected=256 ns/verification=741101
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=966762
+verified=256 rejected=256 ns/verification=644438
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1029484
+verified=256 rejected=256 ns/verification=673051
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1091936
+verified=256 rejected=256 ns/verification=782556
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1137229
+verified=256 rejected=256 ns/verification=777106
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1037360
+verified=256 rejected=256 ns/verification=652257
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1024387
+verified=256 rejected=256 ns/verification=659594
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1112178
+verified=256 rejected=256 ns/verification=738613
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1097756
+verified=256 rejected=256 ns/verification=742904
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=969687
+verified=256 rejected=256 ns/verification=651748
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=966640
+verified=256 rejected=256 ns/verification=643758
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1093660
+verified=256 rejected=256 ns/verification=747214
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1106241
+verified=256 rejected=256 ns/verification=750412
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1019505
+verified=256 rejected=256 ns/verification=681129
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=968682
+verified=256 rejected=256 ns/verification=653069
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1136423
+verified=256 rejected=256 ns/verification=790038
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1168409
+verified=256 rejected=256 ns/verification=778294
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=970509
+verified=256 rejected=256 ns/verification=675151
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=1034274
+verified=256 rejected=256 ns/verification=684345
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=1168138
+verified=256 rejected=256 ns/verification=761261
+before/signatures.der: OK

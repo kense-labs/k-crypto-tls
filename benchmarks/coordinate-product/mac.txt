@@ -1,0 +1,80 @@
+before
+signatures=256 bytes=18202 ns/signature=597203
+verified=256 rejected=256 ns/verification=496683
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=558601
+verified=256 rejected=256 ns/verification=317884
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=482121
+verified=256 rejected=256 ns/verification=389046
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=642347
+verified=256 rejected=256 ns/verification=367570
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=498308
+verified=256 rejected=256 ns/verification=401941
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=647386
+verified=256 rejected=256 ns/verification=410669
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=481699
+verified=256 rejected=256 ns/verification=368687
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=691761
+verified=256 rejected=256 ns/verification=428279
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=529800
+verified=256 rejected=256 ns/verification=382128
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=590777
+verified=256 rejected=256 ns/verification=324324
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=463878
+verified=256 rejected=256 ns/verification=328822
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=618027
+verified=256 rejected=256 ns/verification=613193
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=524394
+verified=256 rejected=256 ns/verification=373339
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=945867
+verified=256 rejected=256 ns/verification=318644
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=482777
+verified=256 rejected=256 ns/verification=316652
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=543992
+verified=256 rejected=256 ns/verification=537457
+before/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=563757
+verified=256 rejected=256 ns/verification=359988
+before/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=467234
+verified=256 rejected=256 ns/verification=362365
+after/signatures.der: OK
+after
+signatures=256 bytes=18202 ns/signature=865113
+verified=256 rejected=256 ns/verification=337619
+after/signatures.der: OK
+before
+signatures=256 bytes=18202 ns/signature=533386
+verified=256 rejected=256 ns/verification=382425
+before/signatures.der: OK
