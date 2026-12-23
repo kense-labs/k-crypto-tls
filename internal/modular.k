@@ -105,11 +105,7 @@ fn field(modulus: const u8[:]) -> Field {
 }
 
 // Register-scalar 8-limb CIOS Montgomery multiply (zero scratch array, zero BCE!)
-fn mul(f: const Field&, a: Num, b: Num) -> Num {
-    return mul_core(f, a, b);
-}
-
-inline fn mul_core(f: const Field&, a: Num, b: Num) -> Num {
+fn mul_into(f: const Field&, a: const Num&, b: const Num&, out: Num&) {
     let b0 = b.w[0]; let b1 = b.w[1]; let b2 = b.w[2]; let b3 = b.w[3];
     let b4 = b.w[4]; let b5 = b.w[5]; let b6 = b.w[6]; let b7 = b.w[7];
     let m0 = f.modulus.w[0]; let m1 = f.modulus.w[1]; let m2 = f.modulus.w[2]; let m3 = f.modulus.w[3];
@@ -139,10 +135,35 @@ inline fn mul_core(f: const Field&, a: Num, b: Num) -> Num {
         v = t7 + q * m7 + c; t6 = v & MASK; c = v >> 32;
         let s2 = tn + c; t7 = s2 & MASK; t8 = tn1 + (s2 >> 32);
     }
-    var z = Num { .. };
-    z.w[0] = t0; z.w[1] = t1; z.w[2] = t2; z.w[3] = t3;
-    z.w[4] = t4; z.w[5] = t5; z.w[6] = t6; z.w[7] = t7;
-    return normalize(f,z,t8);
+    var v0 = t0 - m0; let r0 = v0 & MASK; var brw = v0 >> 63;
+    var v1 = t1 - m1 - brw; let r1 = v1 & MASK; brw = v1 >> 63;
+    var v2 = t2 - m2 - brw; let r2 = v2 & MASK; brw = v2 >> 63;
+    var v3 = t3 - m3 - brw; let r3 = v3 & MASK; brw = v3 >> 63;
+    var v4 = t4 - m4 - brw; let r4 = v4 & MASK; brw = v4 >> 63;
+    var v5 = t5 - m5 - brw; let r5 = v5 & MASK; brw = v5 >> 63;
+    var v6 = t6 - m6 - brw; let r6 = v6 & MASK; brw = v6 >> 63;
+    var v7 = t7 - m7 - brw; let r7 = v7 & MASK; brw = v7 >> 63;
+    let mask = (t8 | (brw ^ 1)) * MASK;
+    out.w[0] = t0 ^ ((t0 ^ r0) & mask);
+    out.w[1] = t1 ^ ((t1 ^ r1) & mask);
+    out.w[2] = t2 ^ ((t2 ^ r2) & mask);
+    out.w[3] = t3 ^ ((t3 ^ r3) & mask);
+    out.w[4] = t4 ^ ((t4 ^ r4) & mask);
+    out.w[5] = t5 ^ ((t5 ^ r5) & mask);
+    out.w[6] = t6 ^ ((t6 ^ r6) & mask);
+    out.w[7] = t7 ^ ((t7 ^ r7) & mask);
+}
+
+fn mul(f: const Field&, a: Num, b: Num) -> Num {
+    var out = Num { .. };
+    mul_into(f, a, b, out);
+    return out;
+}
+
+inline fn mul_core(f: const Field&, a: Num, b: Num) -> Num {
+    var out = Num { .. };
+    mul_into(f, a, b, out);
+    return out;
 }
 
 inline fn leave(f: const Field&, a: Num) -> Num { return mul(f, a, small(1)); }

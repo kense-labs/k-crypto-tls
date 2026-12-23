@@ -2084,15 +2084,98 @@ fn try_resume_psk(ch: const u8[:], psk_ext_off: i64, psk_ext_len: i64,
     return false;
 }
 
+struct TlsServerIdentity {
+    active: bool = false,
+    want_mtls: bool = false,
+    ca_cached: bool = false,
+    sign_key: crypto_ecdsa::SigningKey = crypto_ecdsa::SigningKey { .. },
+    ca_pk: crypto_ecdsa::PublicKey = crypto_ecdsa::PublicKey { .. },
+    ca_sub: u8[256] = [0; 256],
+    ca_sub_len: i64 = 0,
+    ca_nb: i64 = 0,
+    ca_na: i64 = 0,
+    ticket_aad: u8[84] = [0; 84],
+}
+
+// Pre-validate server P-256 signing key (d*G == pub), pre-parse CA metadata, and precompute ticket AAD once.
+fn tls_server_identity_init(srv_cert_der: const u8[:], srv_sec1_key: const u8[:],
+                            ca_cert_der: const u8[:], out: TlsServerIdentity&) -> bool {
+    out = TlsServerIdentity { .. };
+    if srv_cert_der.len < 64 || srv_sec1_key.len != 121 { return false; }
+    if !crypto_ecdsa::init_signing_key(out.sign_key, srv_sec1_key[7..39], srv_sec1_key[56..121]) { return false; }
+    out.want_mtls = ca_cert_der.len > 0;
+    var aad: u8[>..] = [];
+    build_ticket_aad(out.want_mtls, srv_cert_der, ca_cert_der, aad);
+    if aad.len != 84 { return false; }
+    for i in 84 { out.ticket_aad[i] = aad[i]; }
+    if out.want_mtls {
+        var ca_t0: i64 = 0; var ca_t1: i64 = 0;
+        var ca_sig: u8[>..] = []; var ca_pub: u8[>..] = []; var ca_ser: u8[>..] = [];
+        var ca_cn: u8[>..] = []; var ca_org: u8[>..] = [];
+        var ca_iss: u8[>..] = []; var ca_sub: u8[>..] = []; var ca_exts: u8[>..] = [];
+        var ca_nb: u8[>..] = []; var ca_na: u8[>..] = [];
+        if x509_parse_p256(ca_cert_der, ca_t0, ca_t1, ca_sig, ca_pub, ca_ser, ca_cn, ca_org) &&
+           x509_extract_issuer_subject(ca_cert_der, ca_iss, ca_sub, ca_exts, ca_nb, ca_na, 0) &&
+           x509_is_ca_true(ca_exts[..]) && ca_sub.len > 0 && ca_sub.len <= 256 {
+            let nb = parse_x509_time_bytes(ca_nb[..]);
+            let na = parse_x509_time_bytes(ca_na[..]);
+            if nb >= 0 && na >= 0 && nb <= na && crypto_ecdsa::init(out.ca_pk, ca_pub[..]) == 0 {
+                for i in ca_sub.len { out.ca_sub[i] = ca_sub[i]; }
+                out.ca_sub_len = ca_sub.len;
+                out.ca_nb = nb;
+                out.ca_na = na;
+                out.ca_cached = true;
+            }
+        }
+    }
+    out.active = true;
+    return true;
+}
+
+fn x509_verify_signed_by_cached_ca_exp(leaf_der: const u8[:], id: const TlsServerIdentity&,
+                                       want_client_auth: bool, expected_host: const u8[:],
+                                       leaf_pub_out: u8[>..]&, cn_out: u8[>..]&, org_out: u8[>..]&,
+                                       not_after_out: i64&) -> bool {
+    not_after_out = 0;
+    if !id.ca_cached { return false; }
+    var lf_t0: i64 = 0; var lf_t1: i64 = 0;
+    var lf_sig: u8[>..] = []; var lf_ser: u8[>..] = [];
+    if !x509_parse_p256(leaf_der, lf_t0, lf_t1, lf_sig, leaf_pub_out, lf_ser, cn_out, org_out) { return false; }
+    var lf_iss: u8[>..] = []; var lf_sub: u8[>..] = []; var lf_exts: u8[>..] = [];
+    var lf_nb: u8[>..] = []; var lf_na: u8[>..] = [];
+    let now = utc_now_ymdhms();
+    if now < 0 || now < id.ca_nb || now > id.ca_na { return false; }
+    if !x509_extract_issuer_subject(leaf_der, lf_iss, lf_sub, lf_exts, lf_nb, lf_na, now) { return false; }
+    let lf_exp = parse_x509_time_bytes(lf_na[..]);
+    if lf_exp < 0 { return false; }
+    not_after_out = if lf_exp < id.ca_na { lf_exp } else { id.ca_na };
+    if lf_iss.len != id.ca_sub_len || lf_iss[..] != id.ca_sub[0..id.ca_sub_len] { return false; }
+    if x509_is_ca_true(lf_exts[..]) { return false; }
+    let eku_srv: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+    let eku_cli: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
+    if want_client_auth {
+        if !x509_has_bytes(lf_exts[..], eku_cli[..]) { return false; }
+    } else {
+        if !x509_has_bytes(lf_exts[..], eku_srv[..]) { return false; }
+        if expected_host.len > 0 && !x509_host_matches(lf_exts[..], cn_out[..], expected_host) { return false; }
+    }
+    return crypto_ecdsa::verify_ecdsa(id.ca_pk, "ECDSA-P256-SHA256-DER", leaf_der[lf_t0..lf_t1], lf_sig[..]) == 0;
+}
+
 // Pure-K RFC 8446 TLS 1.3 Server Handshake (TLS_CHACHA20_POLY1305_SHA256 + X25519 + ECDSA P-256 + optional mTLS + optional stateless PSK resumption).
 async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_sec1_key: const u8[:],
                                       ca_cert_der:     const u8[:], ch: Channel&,
                                       client_cn:       u8[>..]&, client_org: u8[>..]&, timeout_ms: i32,
                                       extra_chain_der: const u8[:] = "",
                                       prev_ca_der: const u8[:] = "",
-                                      ticket_key: const u8[:] = "") -> bool {
+                                      ticket_key: const u8[:] = "",
+                                      prevalidated_id: TlsServerIdentity = TlsServerIdentity { .. }) -> bool {
     reset(ch);
-    if srv_cert_der.len < 64 || srv_sec1_key.len != 121 { return false; }
+    if srv_cert_der.len < 64 { return false; }
+    var id = prevalidated_id;
+    if !id.active {
+        if !tls_server_identity_init(srv_cert_der, srv_sec1_key, ca_cert_der, id) { return false; }
+    }
 
     var rec: u8[>..] = [];
     if !(await receive_record_async(fd, rec, timeout_ms)) || rec[0] != 22 { return false; }
@@ -2118,12 +2201,12 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
     var psk_ext_len: i64 = 0;
     if !parse_client_hello_psk(ch_msg[..], sid, peer_pub[..], want_http11, has_psk_dhe, psk_ext_off, psk_ext_len) { return false; }
 
-    let want_mtls = ca_cert_der.len > 0;
+    let want_mtls = id.want_mtls;
     let use_tickets = ticket_key.len == 32;
     var tkey: u8[32] = [0; 32];
     if use_tickets { for i in 32 { tkey[i] = ticket_key[i]; } }
-    var ticket_aad: u8[>..] = [];
-    if use_tickets { build_ticket_aad(want_mtls, srv_cert_der, ca_cert_der, ticket_aad); }
+    var ticket_aad: u8[84] = [0; 84];
+    if use_tickets { for i in 84 { ticket_aad[i] = id.ticket_aad[i]; } }
 
     let zeros: u8[32] = [0; 32];
     let empty_h = sha256("");
@@ -2242,7 +2325,7 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
         signed_srv.push(0);
         signed_srv.append(cv_hash[..]);
         var sig_srv: u8[>..] = [];
-        if !ecdsa_sign_p256(srv_sec1_key[7..39], srv_sec1_key[56..121], signed_srv[..], sig_srv) { return false; }
+        if !crypto_ecdsa::sign_p256_key(id.sign_key, signed_srv[..], sig_srv) { return false; }
         sflight.push(15);
         put24(sflight, 4 + sig_srv.len);
         put16(sflight, 0x0403);
@@ -2317,7 +2400,8 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
                     let cert_len = big(msg, e_off, 3);
                     if e_off + 3 + cert_len > msg.len { return false; }
                     let cli_der = msg[e_off + 3..e_off + 3 + cert_len];
-                    let cli_ok = x509_verify_signed_by_ca_exp(cli_der, ca_cert_der, true, "", cli_pub, cand_cn, cand_org, cand_cert_na) ||
+                    let cli_ok = (if id.ca_cached { x509_verify_signed_by_cached_ca_exp(cli_der, id, true, "", cli_pub, cand_cn, cand_org, cand_cert_na) }
+                                  else { x509_verify_signed_by_ca_exp(cli_der, ca_cert_der, true, "", cli_pub, cand_cn, cand_org, cand_cert_na) }) ||
                                  (prev_ca_der.len > 0 && x509_verify_signed_by_ca_exp(cli_der, prev_ca_der, true, "", cli_pub, cand_cn, cand_org, cand_cert_na));
                     if !cli_ok { return false; }
                     got_cv = false;
