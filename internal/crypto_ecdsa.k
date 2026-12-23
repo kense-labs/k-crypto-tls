@@ -93,11 +93,44 @@ fn square(f: const modular::Field&, a: modular::Num) -> modular::Num { return mo
 fn inverse(f: const modular::Field&, a: modular::Num) -> modular::Num {
     let exp = modular::sub_raw(f.modulus, modular::small(2), 8); return modular::power(f, a, exp, 256);
 }
-// P-256 point coordinates always use the prime field. The scalar order
-// keeps its own generic multiplier, including during signing.
+// P-256 prime Montgomery multiply with zero-mul P-256 reduction:
+// p = [0xffffffff, 0xffffffff, 0xffffffff, 0, 0, 0, 1, 0xffffffff], inv = 1.
+// Since q = t0, limbs 0..2 shift cleanly with carry q (q*(2^32-1)+q == q*2^32).
 fn coordinate_product(a: modular::Num, b: modular::Num) -> modular::Num {
     let f = prime();
-    return modular::mul_core(f, a, b);
+    let b0 = b.w[0]; let b1 = b.w[1]; let b2 = b.w[2]; let b3 = b.w[3];
+    let b4 = b.w[4]; let b5 = b.w[5]; let b6 = b.w[6]; let b7 = b.w[7];
+    var t0: u64 = 0; var t1: u64 = 0; var t2: u64 = 0; var t3: u64 = 0;
+    var t4: u64 = 0; var t5: u64 = 0; var t6: u64 = 0; var t7: u64 = 0; var t8: u64 = 0;
+    for i in 8 {
+        let ai = a.w[i];
+        var v = t0 + ai * b0; t0 = v & modular::MASK; var c = v >> 32;
+        v = t1 + ai * b1 + c; t1 = v & modular::MASK; c = v >> 32;
+        v = t2 + ai * b2 + c; t2 = v & modular::MASK; c = v >> 32;
+        v = t3 + ai * b3 + c; t3 = v & modular::MASK; c = v >> 32;
+        v = t4 + ai * b4 + c; t4 = v & modular::MASK; c = v >> 32;
+        v = t5 + ai * b5 + c; t5 = v & modular::MASK; c = v >> 32;
+        v = t6 + ai * b6 + c; t6 = v & modular::MASK; c = v >> 32;
+        v = t7 + ai * b7 + c; t7 = v & modular::MASK; c = v >> 32;
+        let s1 = t8 + c; let tn = s1 & modular::MASK; let tn1 = s1 >> 32;
+        let q = t0;
+        t0 = t1;
+        t1 = t2;
+        v = t3 + q; t2 = v & modular::MASK; c = v >> 32;
+        v = t4 + c; t3 = v & modular::MASK; c = v >> 32;
+        v = t5 + c; t4 = v & modular::MASK; c = v >> 32;
+        v = t6 + q + c; t5 = v & modular::MASK; c = v >> 32;
+        v = t7 + ((q << 32) - q) + c; t6 = v & modular::MASK; c = v >> 32;
+        let s2 = tn + c; t7 = s2 & modular::MASK; t8 = tn1 + (s2 >> 32);
+    }
+    var z = modular::Num { .. };
+    z.w[0] = t0; z.w[1] = t1; z.w[2] = t2; z.w[3] = t3;
+    z.w[4] = t4; z.w[5] = t5; z.w[6] = t6; z.w[7] = t7;
+    return modular::normalize(f, z, t8);
+}
+
+inline fn coordinate_square(a: modular::Num) -> modular::Num {
+    return coordinate_product(a, a);
 }
 
 inline fn prime_sqn(a: modular::Num, count: i64) -> modular::Num {
@@ -150,27 +183,6 @@ fn order_inverse(n: const modular::Field&, x: modular::Num) -> modular::Num {
     return t;
 }
 
-fn add_jac(f: const modular::Field&, p: Point, q: Point) -> Point {
-    if modular::zero(p.z, 8) { return q; }
-    if modular::zero(q.z, 8) { return p; }
-    let z1z1 = coordinate_square(p.z);
-    let z2z2 = coordinate_square(q.z);
-    let u1 = coordinate_product(p.x, z2z2);
-    let u2 = coordinate_product(q.x, z1z1);
-    let s1 = coordinate_product(p.y, coordinate_product(q.z, z2z2));
-    let s2 = coordinate_product(q.y, coordinate_product(p.z, z1z1));
-    let h = modular::sub(f, u2, u1);
-    let r = modular::sub(f, s2, s1);
-    if modular::zero(h, 8) { if modular::zero(r, 8) { return double_point(f, p); } return Point { .. }; }
-    let hh = coordinate_square(h);
-    let hhh = coordinate_product(h, hh);
-    let v = coordinate_product(u1, hh);
-    let x = modular::sub(f, modular::sub(f, coordinate_square(r), hhh), twice(f, v));
-    let y = modular::sub(f, coordinate_product(r, modular::sub(f, v, x)), coordinate_product(s1, hhh));
-    let z = coordinate_product(coordinate_product(p.z, q.z), h);
-    return Point { x: x, y: y, z: z };
-}
-
 inline fn generator_digit_public(f: const modular::Field&, row: i64, digit: u64) -> Point {
     var q = Point { z: f.one };
     let offset = window_offset(row, (digit as i64) - 1);
@@ -179,10 +191,6 @@ inline fn generator_digit_public(f: const modular::Field&, row: i64, digit: u64)
         q.y.w[j] = p256_table::LIMBS[offset + 8 + j];
     }
     return q;
-}
-
-inline fn coordinate_square(a: modular::Num) -> modular::Num {
-    return coordinate_product(a, a);
 }
 
 fn double_point(f: const modular::Field&, p: Point) -> Point {
@@ -268,6 +276,22 @@ fn verify_ecdsa(key: const PublicKey&, algorithm: const u8[:], message: const u8
     qtab[1] = key.point;
     qtab[2] = double_point(f, key.point);
     for i in 3..16 { qtab[i] = plus(f, qtab[i - 1], key.point); }
+    // Convert qtab[2..15] to affine via Montgomery batch inversion (1 inverse) so all loop adds are mixed.
+    var zprod: modular::Num[14] = [modular::Num { .. }; 14];
+    zprod[0] = qtab[2].z;
+    for i in 1..14 { zprod[i] = coordinate_product(zprod[i - 1], qtab[i + 2].z); }
+    var zinv = prime_inverse(zprod[13]);
+    var k: i64 = 13;
+    while k >= 0 {
+        let zi = if k > 0 { coordinate_product(zinv, zprod[k - 1]) } else { zinv };
+        zinv = coordinate_product(zinv, qtab[k + 2].z);
+        let z2 = coordinate_square(zi);
+        let z3 = coordinate_product(z2, zi);
+        qtab[k + 2].x = coordinate_product(qtab[k + 2].x, z2);
+        qtab[k + 2].y = coordinate_product(qtab[k + 2].y, z3);
+        qtab[k + 2].z = f.one;
+        k -= 1;
+    }
     var sum = Point { .. };
     for group in 64 {
         var adigit: u64 = 0;
@@ -279,7 +303,7 @@ fn verify_ecdsa(key: const PublicKey&, algorithm: const u8[:], message: const u8
             bdigit = (bdigit << 1) | ((b.w[pos >> 5] >> (pos & 31)) & 1);
         }
         if adigit != 0 { sum = plus(f, sum, generator_digit_public(f, 0, adigit)); }
-        if bdigit != 0 { sum = add_jac(f, sum, qtab[bdigit as i64]); }
+        if bdigit != 0 { sum = plus(f, sum, qtab[bdigit as i64]); }
     }
     if modular::zero(sum.z, 8) { return 4; }
     var x = modular::leave(f, coordinate_product(sum.x, prime_inverse(coordinate_square(sum.z))));

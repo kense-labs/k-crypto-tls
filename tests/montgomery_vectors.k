@@ -21,6 +21,9 @@ fn main() {
         if i < 4096 {
             let specialized = crypto_ecdsa::coordinate_product(a,b);
             for j in 8 { assert(actual.w[j] == specialized.w[j]); }
+            let sq_ref = modular::mul(f, a, a);
+            let sq_got = crypto_ecdsa::coordinate_square(a);
+            for j in 8 { assert(sq_ref.w[j] == sq_got.w[j]); }
         }
         var bytes: u8[32] = [0; 32];
         modular::store(actual, bytes[..]);
