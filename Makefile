@@ -17,6 +17,8 @@ interop:
 .PHONY: verify-p256
 verify-p256:
 	mkdir -p build
+	$(K) build $(LOCKED) -O2 -o build/products tests/montgomery_vectors.k
+	$(PYTHON) -B tests/montgomery_vectors.py
 	$(K) verify verification/p256.k --solver builtin --stats --only crypto_ecdsa::window_offset --check-freeze verification/window_offset.lock --no-cache
 	$(K) verify verification/p256.k --solver builtin --stats --only crypto_ecdsa::verification_bit --check-freeze verification/verification_bit.lock --no-cache
 	z3 -T:15 verification/p256.smt2 >build/p256.proofs

@@ -104,6 +104,10 @@ fn field(modulus: const u8[:]) -> Field {
 
 // Register-scalar 8-limb CIOS Montgomery multiply (zero scratch array, zero BCE!)
 fn mul(f: const Field&, a: Num, b: Num) -> Num {
+    return mul_core(f, a, b);
+}
+
+inline fn mul_core(f: const Field&, a: Num, b: Num) -> Num {
     let b0 = b.w[0]; let b1 = b.w[1]; let b2 = b.w[2]; let b3 = b.w[3];
     let b4 = b.w[4]; let b5 = b.w[5]; let b6 = b.w[6]; let b7 = b.w[7];
     let m0 = f.modulus.w[0]; let m1 = f.modulus.w[1]; let m2 = f.modulus.w[2]; let m3 = f.modulus.w[3];

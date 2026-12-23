@@ -7,7 +7,7 @@ import .digest_sha2;
 struct Point { x: modular::Num = modular::Num { .. }, y: modular::Num = modular::Num { .. }, z: modular::Num = modular::Num { .. } }
 struct PublicKey { point: Point = Point { .. }, active: bool = false }
 fn ecdsa_diagnostic(rc: i64) -> const u8[:] { if rc == 0 { return "ok"; } if rc == 1 { return "invalid P-256 public key"; } if rc == 2 { return "unsupported algorithm"; } if rc == 3 { return "invalid signature encoding"; } return "signature mismatch"; }
-fn prime() -> modular::Field {
+inline fn prime() -> modular::Field {
     var m = modular::Num { .. };
     m.w[0] = 0xffffffff;
     m.w[1] = 0xffffffff;
@@ -75,30 +75,41 @@ fn square(f: const modular::Field&, a: modular::Num) -> modular::Num { return mo
 fn inverse(f: const modular::Field&, a: modular::Num) -> modular::Num {
     let exp = modular::sub_raw(f.modulus, modular::small(2), 8); return modular::power(f, a, exp, 256);
 }
+// P-256 point coordinates always use the prime field. The scalar order
+// keeps its own generic multiplier, including during signing.
+fn coordinate_product(a: modular::Num, b: modular::Num) -> modular::Num {
+    let f = prime();
+    return modular::mul_core(f, a, b);
+}
+
+inline fn coordinate_square(a: modular::Num) -> modular::Num {
+    return coordinate_product(a, a);
+}
+
 fn double_point(f: const modular::Field&, p: Point) -> Point {
     if modular::zero(p.z, 8) || modular::zero(p.y, 8) { return Point { .. }; }
-    let delta = square(f, p.z); let gamma = square(f, p.y); let beta = modular::mul(f, p.x, gamma);
-    let factor = modular::mul(f, modular::sub(f, p.x, delta), modular::add(f, p.x, delta));
+    let delta = coordinate_square(p.z); let gamma = coordinate_square(p.y); let beta = coordinate_product(p.x, gamma);
+    let factor = coordinate_product(modular::sub(f, p.x, delta), modular::add(f, p.x, delta));
     let alpha = modular::add(f, twice(f, factor), factor);
-    let four = twice(f, twice(f, beta)); let x = modular::sub(f, square(f, alpha), twice(f, four));
-    let z = twice(f, modular::mul(f, p.y, p.z));
-    let y = modular::sub(f, modular::mul(f, alpha, modular::sub(f, four, x)), twice(f, twice(f, twice(f, square(f, gamma)))));
+    let four = twice(f, twice(f, beta)); let x = modular::sub(f, coordinate_square(alpha), twice(f, four));
+    let z = twice(f, coordinate_product(p.y, p.z));
+    let y = modular::sub(f, coordinate_product(alpha, modular::sub(f, four, x)), twice(f, twice(f, twice(f, coordinate_square(gamma)))));
     return Point { x: x, y: y, z: z };
 }
 fn plus(f: const modular::Field&, p: Point, q: Point) -> Point {
     if modular::zero(p.z, 8) { return q; }
-    let zz = square(f, p.z);
-    let h = modular::sub(f, modular::mul(f, q.x, zz), p.x);
-    let r = modular::sub(f, modular::mul(f, q.y, modular::mul(f, p.z, zz)), p.y);
+    let zz = coordinate_square(p.z);
+    let h = modular::sub(f, coordinate_product(q.x, zz), p.x);
+    let r = modular::sub(f, coordinate_product(q.y, coordinate_product(p.z, zz)), p.y);
     if modular::zero(h, 8) { if modular::zero(r, 8) { return double_point(f, p); } return Point { .. }; }
     return mixed_sum(f,p,h,r);
 }
 
 inline fn mixed_sum(f: const modular::Field&, p: Point, h: modular::Num, r: modular::Num) -> Point {
-    let hh = square(f, h); let hhh = modular::mul(f, h, hh); let v = modular::mul(f, p.x, hh);
-    let x = modular::sub(f, modular::sub(f, square(f, r), hhh), twice(f, v));
-    let y = modular::sub(f, modular::mul(f, r, modular::sub(f, v, x)), modular::mul(f, p.y, hhh));
-    return Point { x: x, y: y, z: modular::mul(f, p.z, h) };
+    let hh = coordinate_square(h); let hhh = coordinate_product(h, hh); let v = coordinate_product(p.x, hh);
+    let x = modular::sub(f, modular::sub(f, coordinate_square(r), hhh), twice(f, v));
+    let y = modular::sub(f, coordinate_product(r, modular::sub(f, v, x)), coordinate_product(p.y, hhh));
+    return Point { x: x, y: y, z: coordinate_product(p.z, h) };
 }
 fn release(key: PublicKey&) { key = PublicKey { .. }; }
 fn init(key: PublicKey&, encoded: const u8[:]) -> i64 {
@@ -225,9 +236,9 @@ fn times_base(f: const modular::Field&, scalar: modular::Num) -> Point {
         // For a canonical scalar below the group order, any nonzero
         // lower prefix and next nonzero term are distinct and their sum
         // is below the order. Select the identity cases without branching.
-        let zz = square(f,p.z);
-        let h = modular::sub(f,modular::mul(f,q.x,zz),p.x);
-        let r = modular::sub(f,modular::mul(f,q.y,modular::mul(f,p.z,zz)),p.y);
+        let zz = coordinate_square(p.z);
+        let h = modular::sub(f,coordinate_product(q.x,zz),p.x);
+        let r = modular::sub(f,coordinate_product(q.y,coordinate_product(p.z,zz)),p.y);
         let sum = mixed_sum(f,p,h,r);
         let present = ((digit+15) >> 4) * modular::MASK;
         p = select_point(p,select_point(q,sum,populated),present);
