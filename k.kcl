@@ -1,6 +1,6 @@
 package {
     name = "crypto_tls"
-    version = "0.2.3"
+    version = "0.2.4"
     license = "MIT"
     edition = "2026"
     description = "K0321 K 传输安全后端 (数据格式与安全 / 密码服务)"

@@ -2,6 +2,7 @@ namespace crypto_ecdsa;
 import std;
 import os;
 import .modular;
+import .p256_table;
 import .digest_sha2;
 struct Point { x: modular::Num = modular::Num { .. }, y: modular::Num = modular::Num { .. }, z: modular::Num = modular::Num { .. } }
 struct PublicKey { point: Point = Point { .. }, active: bool = false }
@@ -90,6 +91,10 @@ fn plus(f: const modular::Field&, p: Point, q: Point) -> Point {
     let h = modular::sub(f, modular::mul(f, q.x, zz), p.x);
     let r = modular::sub(f, modular::mul(f, q.y, modular::mul(f, p.z, zz)), p.y);
     if modular::zero(h, 8) { if modular::zero(r, 8) { return double_point(f, p); } return Point { .. }; }
+    return mixed_sum(f,p,h,r);
+}
+
+inline fn mixed_sum(f: const modular::Field&, p: Point, h: modular::Num, r: modular::Num) -> Point {
     let hh = square(f, h); let hhh = modular::mul(f, h, hh); let v = modular::mul(f, p.x, hh);
     let x = modular::sub(f, modular::sub(f, square(f, r), hhh), twice(f, v));
     let y = modular::sub(f, modular::mul(f, r, modular::sub(f, v, x)), modular::mul(f, p.y, hhh));
@@ -162,14 +167,46 @@ fn reduce_order(n: const modular::Field&, x: modular::Num) -> modular::Num {
 fn select_num(a: modular::Num, b: modular::Num, mask: u64) -> modular::Num {
     var out = a; for i in 8 { out.w[i] ^= (a.w[i] ^ b.w[i]) & mask; } return out;
 }
+// Fixed-base, four bits per row. Every invocation reads all 960 public
+// points in the same order, including rows whose secret digit is zero.
+fn window_offset(row: i64, column: i64) -> i64
+    requires valid_row: row >= 0 && row < 64
+    requires valid_column: column >= 0 && column < 15
+    ensures aligned: result == row * 240 + column * 16
+    ensures bounded: result >= 0 && result + 15 < 15360
+{
+    return row * 240 + column * 16;
+}
+
+inline fn select_point(a: Point,b: Point,mask: u64) -> Point {
+    return Point { select_num(a.x,b.x,mask), select_num(a.y,b.y,mask), select_num(a.z,b.z,mask) };
+}
+
 fn times_base(f: const modular::Field&, scalar: modular::Num) -> Point {
-    let generator = base(f); var p = Point { .. };
-    for j in 256 {
-        let bit = 255 - j;
-        let mask = ((scalar.w[(bit >> 5) & 7] >> (bit & 31)) & 1) * modular::MASK;
-        let doubled = double_point(f, p);
-        let added = plus(f, doubled, generator);
-        p = Point { select_num(doubled.x, added.x, mask), select_num(doubled.y, added.y, mask), select_num(doubled.z, added.z, mask) };
+    var p = Point { .. };
+    var populated: u64 = 0;
+    for row in 64 {
+        let digit = (scalar.w[row >> 3] >> ((row & 7) << 2)) & 15;
+        var q = Point { z: f.one };
+        for column in 15 {
+            let offset = window_offset(row,column);
+            let different = digit ^ ((column + 1) as u64);
+            let mask = (((different + 15) >> 4) ^ 1) * modular::MASK;
+            for j in 8 {
+                q.x.w[j] |= (p256_table::LIMBS[offset+j] as u64) & mask;
+                q.y.w[j] |= (p256_table::LIMBS[offset+8+j] as u64) & mask;
+            }
+        }
+        // For a canonical scalar below the group order, any nonzero
+        // lower prefix and next nonzero term are distinct and their sum
+        // is below the order. Select the identity cases without branching.
+        let zz = square(f,p.z);
+        let h = modular::sub(f,modular::mul(f,q.x,zz),p.x);
+        let r = modular::sub(f,modular::mul(f,q.y,modular::mul(f,p.z,zz)),p.y);
+        let sum = mixed_sum(f,p,h,r);
+        let present = ((digit+15) >> 4) * modular::MASK;
+        p = select_point(p,select_point(q,sum,populated),present);
+        populated |= present;
     }
     return p;
 }

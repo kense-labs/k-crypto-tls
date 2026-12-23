@@ -39,13 +39,35 @@ inline fn zero(a: Num, n: i64) -> bool {
     return (a.w[0] | a.w[1] | a.w[2] | a.w[3] | a.w[4] | a.w[5] | a.w[6] | a.w[7]) == 0;
 }
 
-inline fn sub_raw(a: Num, b: Num, n: i64) -> Num {
-    var z = Num { .. }; var borrow: u64 = 0;
+inline fn subtract(a: Num,b: Num,z: Num&) -> u64 {
+    var borrow: u64 = 0;
     for i in 8 {
         let v = a.w[i] - b.w[i] - borrow;
-        z.w[i] = v & MASK; borrow = v >> 63;
+        z.w[i] = v & MASK;
+        borrow = v >> 63;
     }
+    return borrow;
+}
+
+inline fn sub_raw(a: Num,b: Num,n: i64) -> Num {
+    var z = Num { .. };
+    let _ = subtract(a,b,z);
     return z;
+}
+
+inline fn choose(a: Num,b: Num,bit_value: u64) -> Num {
+    let mask = bit_value * MASK;
+    var z = Num { .. };
+    for i in 8 { z.w[i] = a.w[i] ^ ((a.w[i] ^ b.w[i]) & mask); }
+    return z;
+}
+
+// The caller supplies a value below twice the modulus, including its
+// carry limb. Compute both candidates before selecting the canonical one.
+inline fn normalize(f: const Field&,z: Num,carry: u64) -> Num {
+    var reduced = Num { .. };
+    let borrow = subtract(z,f.modulus,reduced);
+    return choose(z,reduced,carry | (borrow ^ 1));
 }
 
 inline fn add_raw(a: Num, b: Num, n: i64, z: Num&) -> u64 {
@@ -59,13 +81,15 @@ inline fn add_raw(a: Num, b: Num, n: i64, z: Num&) -> u64 {
 
 inline fn add(f: const Field&, a: Num, b: Num) -> Num {
     var z = Num { .. }; let carry = add_raw(a, b, 8, z);
-    if carry != 0 || cmp(z, f.modulus, 8) >= 0 { return sub_raw(z, f.modulus, 8); }
-    return z;
+    return normalize(f,z,carry);
 }
 
 inline fn sub(f: const Field&, a: Num, b: Num) -> Num {
-    let diff = sub_raw(a, b, 8); if cmp(a, b, 8) >= 0 { return diff; }
-    var z = Num { .. }; add_raw(diff, f.modulus, 8, z); return z;
+    var diff = Num { .. };
+    let borrow = subtract(a,b,diff);
+    var corrected = Num { .. };
+    let _ = add_raw(diff,f.modulus,8,corrected);
+    return choose(diff,corrected,borrow);
 }
 
 fn enter(f: const Field&, x: Num) -> Num {
@@ -112,8 +136,7 @@ fn mul(f: const Field&, a: Num, b: Num) -> Num {
     var z = Num { .. };
     z.w[0] = t0; z.w[1] = t1; z.w[2] = t2; z.w[3] = t3;
     z.w[4] = t4; z.w[5] = t5; z.w[6] = t6; z.w[7] = t7;
-    if t8 != 0 || cmp(z, f.modulus, 8) >= 0 { return sub_raw(z, f.modulus, 8); }
-    return z;
+    return normalize(f,z,t8);
 }
 
 inline fn leave(f: const Field&, a: Num) -> Num { return mul(f, a, small(1)); }
