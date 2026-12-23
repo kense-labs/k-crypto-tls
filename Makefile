@@ -13,6 +13,7 @@ test: test-validity
 
 interop:
 	$(PYTHON) -B interop/openssl.py
+	K="$(K)" $(PYTHON) -B interop/resumption.py
 
 .PHONY: verify-p256
 verify-p256:
@@ -37,3 +38,4 @@ test-validity:
 
 verify-validity:
 	$(K) verify verification/validity.k --solver builtin --stats --only crypto_x509::in_validity_window --check-freeze verification/validity.lock --no-cache
+	$(K) verify crypto_tls.k --solver builtin --stats --only crypto_tls::ticket_window_valid --check-freeze verification/ticket_window.lock --no-cache

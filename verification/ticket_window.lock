@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	crypto_tls::ticket_window_valid	none	843570dc28ed29063483502dcf95774eeb4dab007678c4f9e8c0c6296dd32309	flags=none|req:valid_max=((crypto_tls::max_lifetime_s > 0) && (crypto_tls::max_lifetime_s <= 86400))|ens:bounded=(crypto_tls::result == (((((crypto_tls::issued_s >= 0) && (crypto_tls::expires_s > crypto_tls::issued_s)) && ((crypto_tls::expires_s - crypto_tls::issued_s) <= crypto_tls::max_lifetime_s)) && (crypto_tls::now_s >= crypto_tls::issued_s)) && (crypto_tls::now_s < crypto_tls::expires_s)))
+BUNDLE_SHA256	67b93ddc7762b0e9a6d9898a32f546a5d19f6b6bd40f5624e320f62e39b2fe51

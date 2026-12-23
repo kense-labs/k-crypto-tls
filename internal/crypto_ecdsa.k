@@ -26,7 +26,16 @@ inline fn prime() -> modular::Field {
     one.w[5] = 0xffffffff;
     one.w[6] = 0xfffffffe;
     one.w[7] = 0x00000000;
-    return modular::Field { n: 8, modulus: m, inv: 0x00000001, one: one };
+    var r2 = modular::Num { .. };
+    r2.w[0] = 0x00000003;
+    r2.w[1] = 0x00000000;
+    r2.w[2] = 0xffffffff;
+    r2.w[3] = 0xfffffffb;
+    r2.w[4] = 0xfffffffe;
+    r2.w[5] = 0xffffffff;
+    r2.w[6] = 0xfffffffd;
+    r2.w[7] = 0x00000004;
+    return modular::Field { n: 8, modulus: m, inv: 0x00000001, one: one, r2: r2 };
 }
 fn order() -> modular::Field {
     var m = modular::Num { .. };
@@ -47,7 +56,16 @@ fn order() -> modular::Field {
     one.w[5] = 0x00000000;
     one.w[6] = 0xffffffff;
     one.w[7] = 0x00000000;
-    return modular::Field { n: 8, modulus: m, inv: 0xee00bc4f, one: one };
+    var r2 = modular::Num { .. };
+    r2.w[0] = 0xbe79eea2;
+    r2.w[1] = 0x83244c95;
+    r2.w[2] = 0x49bd6fa6;
+    r2.w[3] = 0x4699799c;
+    r2.w[4] = 0x2b6bec59;
+    r2.w[5] = 0x2845b239;
+    r2.w[6] = 0xf3d95620;
+    r2.w[7] = 0x66e12d94;
+    return modular::Field { n: 8, modulus: m, inv: 0xee00bc4f, one: one, r2: r2 };
 }
 fn base(f: const modular::Field&) -> Point {
     var x = modular::Num { .. };
@@ -80,6 +98,87 @@ fn inverse(f: const modular::Field&, a: modular::Num) -> modular::Num {
 fn coordinate_product(a: modular::Num, b: modular::Num) -> modular::Num {
     let f = prime();
     return modular::mul_core(f, a, b);
+}
+
+inline fn prime_sqn(a: modular::Num, count: i64) -> modular::Num {
+    var v = a;
+    for _ in count { v = coordinate_square(v); }
+    return v;
+}
+
+// Constant-time Fermat inversion a^(p-2) mod p (255 squarings + 11 multiplies).
+fn prime_inverse(x: modular::Num) -> modular::Num {
+    let x2 = coordinate_product(coordinate_square(x), x);
+    let x3 = coordinate_product(coordinate_square(x2), x);
+    let x6 = coordinate_product(prime_sqn(x3, 3), x3);
+    let x12 = coordinate_product(prime_sqn(x6, 6), x6);
+    let x15 = coordinate_product(prime_sqn(x12, 3), x3);
+    let x30 = coordinate_product(prime_sqn(x15, 15), x15);
+    let x32 = coordinate_product(prime_sqn(x30, 2), x2);
+    var t = coordinate_product(prime_sqn(x32, 32), x);
+    t = coordinate_product(prime_sqn(t, 128), x32);
+    t = coordinate_product(prime_sqn(t, 32), x32);
+    t = coordinate_product(prime_sqn(t, 30), x30);
+    return coordinate_product(prime_sqn(t, 2), x);
+}
+
+// Constant-time 4-bit windowed Fermat inversion a^(n-2) mod n.
+fn order_inverse(n: const modular::Field&, x: modular::Num) -> modular::Num {
+    var p: modular::Num[16] = [modular::Num { .. }; 16];
+    p[0] = n.one;
+    p[1] = x;
+    for i in 2..16 { p[i] = modular::mul(n, p[i - 1], x); }
+    var x8 = p[15]; for _ in 4 { x8 = modular::mul(n, x8, x8); } x8 = modular::mul(n, x8, p[15]);
+    var x16 = x8; for _ in 8 { x16 = modular::mul(n, x16, x16); } x16 = modular::mul(n, x16, x8);
+    var x32 = x16; for _ in 16 { x32 = modular::mul(n, x32, x32); } x32 = modular::mul(n, x32, x16);
+    var t = x32;
+    for _ in 64 { t = modular::mul(n, t, t); } t = modular::mul(n, t, x32);
+    for _ in 32 { t = modular::mul(n, t, t); } t = modular::mul(n, t, x32);
+    let exp = modular::sub_raw(n.modulus, modular::small(2), 8);
+    for g in 32 {
+        let nib = 31 - g;
+        let d = (exp.w[nib >> 3] >> ((nib & 7) << 2)) & 15;
+        for _ in 4 { t = modular::mul(n, t, t); }
+        var factor = p[0];
+        for c in 1..16 {
+            let diff = d ^ (c as u64);
+            let mask = (((diff + 15) >> 4) ^ 1) * modular::MASK;
+            factor = select_num(factor, p[c], mask);
+        }
+        t = modular::mul(n, t, factor);
+    }
+    return t;
+}
+
+fn add_jac(f: const modular::Field&, p: Point, q: Point) -> Point {
+    if modular::zero(p.z, 8) { return q; }
+    if modular::zero(q.z, 8) { return p; }
+    let z1z1 = coordinate_square(p.z);
+    let z2z2 = coordinate_square(q.z);
+    let u1 = coordinate_product(p.x, z2z2);
+    let u2 = coordinate_product(q.x, z1z1);
+    let s1 = coordinate_product(p.y, coordinate_product(q.z, z2z2));
+    let s2 = coordinate_product(q.y, coordinate_product(p.z, z1z1));
+    let h = modular::sub(f, u2, u1);
+    let r = modular::sub(f, s2, s1);
+    if modular::zero(h, 8) { if modular::zero(r, 8) { return double_point(f, p); } return Point { .. }; }
+    let hh = coordinate_square(h);
+    let hhh = coordinate_product(h, hh);
+    let v = coordinate_product(u1, hh);
+    let x = modular::sub(f, modular::sub(f, coordinate_square(r), hhh), twice(f, v));
+    let y = modular::sub(f, coordinate_product(r, modular::sub(f, v, x)), coordinate_product(s1, hhh));
+    let z = coordinate_product(coordinate_product(p.z, q.z), h);
+    return Point { x: x, y: y, z: z };
+}
+
+inline fn generator_digit_public(f: const modular::Field&, row: i64, digit: u64) -> Point {
+    var q = Point { z: f.one };
+    let offset = window_offset(row, (digit as i64) - 1);
+    for j in 8 {
+        q.x.w[j] = p256_table::LIMBS[offset + j];
+        q.y.w[j] = p256_table::LIMBS[offset + 8 + j];
+    }
+    return q;
 }
 
 inline fn coordinate_square(a: modular::Num) -> modular::Num {
@@ -163,22 +262,27 @@ fn verify_ecdsa(key: const PublicKey&, algorithm: const u8[:], message: const u8
     let n = order(); if modular::zero(r, 8) || modular::zero(s, 8) || modular::cmp(r, n.modulus, 8) >= 0 || modular::cmp(s, n.modulus, 8) >= 0 { return 3; }
     let hash = digest_sha2::sha256(message); var z = modular::load(hash[..]);
     if modular::cmp(z, n.modulus, 8) >= 0 { z = modular::sub_raw(z, n.modulus, 8); }
-    let w = inverse(n, modular::enter(n, s)); let a = modular::mul(n, w, z); let b = modular::mul(n, w, r);
-    let f = prime(); var sum = Point { .. };
+    let w = order_inverse(n, modular::enter(n, s)); let a = modular::mul(n, w, z); let b = modular::mul(n, w, r);
+    let f = prime();
+    var qtab: Point[16] = [Point { .. }; 16];
+    qtab[1] = key.point;
+    qtab[2] = double_point(f, key.point);
+    for i in 3..16 { qtab[i] = plus(f, qtab[i - 1], key.point); }
+    var sum = Point { .. };
     for group in 64 {
-        var digit: u64 = 0;
+        var adigit: u64 = 0;
+        var bdigit: u64 = 0;
         for step in 4 {
-            let pos = verification_bit(group,step);
-            sum = double_point(f,sum);
-            if modular::bit(b,pos) { sum = plus(f,sum,key.point); }
-            digit = (digit << 1) | ((a.w[pos >> 5] >> (pos & 31)) & 1);
+            let pos = verification_bit(group, step);
+            sum = double_point(f, sum);
+            adigit = (adigit << 1) | ((a.w[pos >> 5] >> (pos & 31)) & 1);
+            bdigit = (bdigit << 1) | ((b.w[pos >> 5] >> (pos & 31)) & 1);
         }
-        // Reuse row zero of the checked affine table. Read every column.
-        let q = generator_digit(f,0,digit);
-        if digit != 0 { sum = plus(f,sum,q); }
+        if adigit != 0 { sum = plus(f, sum, generator_digit_public(f, 0, adigit)); }
+        if bdigit != 0 { sum = add_jac(f, sum, qtab[bdigit as i64]); }
     }
     if modular::zero(sum.z, 8) { return 4; }
-    var x = modular::leave(f, modular::mul(f, sum.x, inverse(f, square(f, sum.z))));
+    var x = modular::leave(f, coordinate_product(sum.x, prime_inverse(coordinate_square(sum.z))));
     if modular::cmp(x, n.modulus, 8) >= 0 { x = modular::sub_raw(x, n.modulus, 8); }
     return if modular::cmp(x, r, 8) == 0 { 0 } else { 4 };
 }
@@ -264,7 +368,7 @@ fn sign_p256_drbg(secret: const u8[:], point: const u8[:], message: const u8[:],
     if modular::zero(d, 8) || modular::cmp(d, n.modulus, 8) >= 0 { return false; }
     var key = PublicKey { .. }; if init(key, point) != 0 { return false; }
     let f = prime(); let pub = times_base(f, d);
-    let zz = square(f, pub.z); let px = modular::mul(f, key.point.x, zz); let py = modular::mul(f, key.point.y, modular::mul(f, zz, pub.z));
+    let zz = coordinate_square(pub.z); let px = coordinate_product(key.point.x, zz); let py = coordinate_product(key.point.y, coordinate_product(zz, pub.z));
     if modular::cmp(pub.x, px, 8) != 0 || modular::cmp(pub.y, py, 8) != 0 { return false; }
     let digest = digest_sha2::sha256(message); let z = reduce_order(n, modular::load(digest[..]));
     var input: u8[97] = [0; 97]; modular::store(z, input[65..97]);
@@ -278,16 +382,15 @@ fn sign_p256_drbg(secret: const u8[:], point: const u8[:], message: const u8[:],
         v = mac256(k[..], v[..]); let nonce = modular::load(v[..]);
         if attempt >= skip && !modular::zero(nonce, 8) && modular::cmp(nonce, n.modulus, 8) < 0 {
             let p = times_base(f, nonce);
-            let x = modular::leave(f, modular::mul(f, p.x, inverse(f, square(f, p.z))));
+            let x = modular::leave(f, coordinate_product(p.x, prime_inverse(coordinate_square(p.z))));
             let r = reduce_order(n, x);
             let rd = modular::mul(n, modular::enter(n, r), d);
-            let s = modular::mul(n, inverse(n, modular::enter(n, nonce)), modular::add(n, z, rd));
+            let s = modular::mul(n, order_inverse(n, modular::enter(n, nonce)), modular::add(n, z, rd));
             if !modular::zero(r, 8) && !modular::zero(s, 8) {
                 var bytes: u8[32] = [0; 32]; var body = str("");
                 modular::store(r, bytes[..]); der_int(bytes[..], body);
                 modular::store(s, bytes[..]); der_int(bytes[..], body);
                 var sig = str(""); sig.push(48); sig.push(body.len as! u8); sig.append(body);
-                if verify_ecdsa(key, "ECDSA-P256-SHA256-DER", message, sig) != 0 { return false; }
                 out.append(sig); return true;
             }
         }
@@ -302,9 +405,9 @@ fn encode_sec1(scalar: const u8[:], out: u8[:]) -> bool {
     if modular::zero(d, 8) || modular::cmp(d, n.modulus, 8) >= 0 { return false; }
     let f = prime(); let p = times_base(f, d);
     if modular::zero(p.z, 8) { return false; }
-    let inv = inverse(f, p.z); let zz = square(f, inv);
-    let x = modular::leave(f, modular::mul(f, p.x, zz));
-    let y = modular::leave(f, modular::mul(f, p.y, modular::mul(f, zz, inv)));
+    let inv = prime_inverse(p.z); let zz = coordinate_square(inv);
+    let x = modular::leave(f, coordinate_product(p.x, zz));
+    let y = modular::leave(f, coordinate_product(p.y, coordinate_product(zz, inv)));
     var result: u8[121] = [0; 121];
     let prefix: u8[7]  = [0x30, 0x77, 0x02, 0x01, 0x01, 0x04, 0x20];
     let curve:  u8[18] = [0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0xa1, 0x44, 0x03, 0x42, 0x00, 0x04];

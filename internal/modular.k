@@ -2,7 +2,7 @@ namespace modular;
 import std;
 // Little-endian base-2^32 limbs. Zero-BCE 8-limb CIOS Montgomery arithmetic for P-256.
 struct Num { w: u64[8] = [0; 8] }
-struct Field { n: i64, modulus: Num, inv: u64, one: Num }
+struct Field { n: i64, modulus: Num, inv: u64, one: Num, r2: Num = Num { .. } }
 let MASK: u64 = 0xffffffff;
 
 inline fn load(s: const u8[:]) -> Num {
@@ -92,14 +92,16 @@ inline fn sub(f: const Field&, a: Num, b: Num) -> Num {
     return choose(diff,corrected,borrow);
 }
 
-fn enter(f: const Field&, x: Num) -> Num {
-    var a = x; for j in 256 { a = add(f, a, a); } return a;
+inline fn enter(f: const Field&, x: Num) -> Num {
+    return mul_core(f, x, f.r2);
 }
 
 fn field(modulus: const u8[:]) -> Field {
     let m = load(modulus); var inv: u64 = 1; for j in 5 { inv *= 2 - m.w[0] * inv; }
-    var f = Field { n: 8, modulus: m, inv: (0 - inv) & MASK, one: Num { .. } };
-    let one = small(1); f.one = enter(f, one); return f;
+    var f = Field { n: 8, modulus: m, inv: (0 - inv) & MASK, one: Num { .. }, r2: Num { .. } };
+    var a = small(1); for j in 256 { a = add(f, a, a); } f.one = a;
+    for j in 256 { a = add(f, a, a); } f.r2 = a;
+    return f;
 }
 
 // Register-scalar 8-limb CIOS Montgomery multiply (zero scratch array, zero BCE!)
