@@ -14,6 +14,20 @@ fn main() {
         signatures.append(sig[..]);
     }
     print("signatures=256 bytes=",signatures.len," ns/signature=",(clock_ns()-start)/256,"\n");
+    var key = crypto_ecdsa::PublicKey { .. };
+    assert(crypto_ecdsa::init(key,SRV_SEC1[56..]) == 0);
+    let check_start = clock_ns();
+    var pos: i64 = 0;
+    for i in 256 {
+        let end = pos + 2 + (signatures[pos+1] as i64);
+        let msg = str("K TLS CertificateVerify ",i);
+        let other = str("K TLS CertificateVerify ",i+1);
+        assert(crypto_ecdsa::verify_ecdsa(key,"ECDSA-P256-SHA256-DER",msg[..],signatures[pos..end]) == 0);
+        assert(crypto_ecdsa::verify_ecdsa(key,"ECDSA-P256-SHA256-DER",other[..],signatures[pos..end]) == 4);
+        pos = end;
+    }
+    assert(pos == signatures.len);
+    print("verified=256 rejected=256 ns/verification=",(clock_ns()-check_start)/512,"\n");
     let av = args();
     if av.len == 2 { assert(write_file(av[1],signatures[..])); }
 }

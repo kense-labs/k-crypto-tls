@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	crypto_ecdsa::verification_bit	none	da2f7dcb0599c662b2ec1771f622b7254096a1475632bbb18dad8f4596d764b3	flags=none|req:group_index=((crypto_ecdsa::group >= 0) && (crypto_ecdsa::group < 64))|req:step_index=((crypto_ecdsa::step >= 0) && (crypto_ecdsa::step < 4))|ens:ordered=(((crypto_ecdsa::result + (4 * crypto_ecdsa::group)) + crypto_ecdsa::step) == 255)|ens:position=((crypto_ecdsa::result >= 0) && (crypto_ecdsa::result < 256))
+BUNDLE_SHA256	2ee9b9dd65c232b786b0169dddc243e8c38a05d506116dd3735f6290c27741e6

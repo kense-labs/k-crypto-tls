@@ -18,6 +18,7 @@ interop:
 verify-p256:
 	mkdir -p build
 	$(K) verify verification/p256.k --solver builtin --stats --only crypto_ecdsa::window_offset --check-freeze verification/window_offset.lock --no-cache
+	$(K) verify verification/p256.k --solver builtin --stats --only crypto_ecdsa::verification_bit --check-freeze verification/verification_bit.lock --no-cache
 	z3 -T:15 verification/p256.smt2 >build/p256.proofs
 	$(PYTHON) -c 'from pathlib import Path; import sys; sys.exit(Path("build/p256.proofs").read_text().splitlines() != ["unsat"] * 5)'
 	$(K) build $(LOCKED) -O2 -o build/generate tests/p256_table.k

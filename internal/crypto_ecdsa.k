@@ -129,6 +129,17 @@ fn integer(s: const u8[:], p: i64&, value: modular::Num&) -> bool {
     if end - p > 32 { return false; }
     value = modular::load(s[p..end]); p = end; return true;
 }
+// MSB-first groups of four public verification bits. The caller adds
+// the generator contribution after the fourth doubling of each group.
+fn verification_bit(group: i64, step: i64) -> i64
+    requires group_index: group >= 0 && group < 64
+    requires step_index: step >= 0 && step < 4
+    ensures ordered: result + 4 * group + step == 255
+    ensures position: result >= 0 && result < 256
+{
+    return 255 - (4 * group + step);
+}
+
 fn verify_ecdsa(key: const PublicKey&, algorithm: const u8[:], message: const u8[:], signature: const u8[:]) -> i64 {
     if !key.active { return 1; }
     var r = modular::Num { .. }; var s = modular::Num { .. };
@@ -142,9 +153,18 @@ fn verify_ecdsa(key: const PublicKey&, algorithm: const u8[:], message: const u8
     let hash = digest_sha2::sha256(message); var z = modular::load(hash[..]);
     if modular::cmp(z, n.modulus, 8) >= 0 { z = modular::sub_raw(z, n.modulus, 8); }
     let w = inverse(n, modular::enter(n, s)); let a = modular::mul(n, w, z); let b = modular::mul(n, w, r);
-    let f = prime(); let g = base(f); var sum = Point { .. };
-    for i in 256 {
-        sum = double_point(f, sum); if modular::bit(a, 255 - i) { sum = plus(f, sum, g); } if modular::bit(b, 255 - i) { sum = plus(f, sum, key.point); }
+    let f = prime(); var sum = Point { .. };
+    for group in 64 {
+        var digit: u64 = 0;
+        for step in 4 {
+            let pos = verification_bit(group,step);
+            sum = double_point(f,sum);
+            if modular::bit(b,pos) { sum = plus(f,sum,key.point); }
+            digit = (digit << 1) | ((a.w[pos >> 5] >> (pos & 31)) & 1);
+        }
+        // Reuse row zero of the checked affine table. Read every column.
+        let q = generator_digit(f,0,digit);
+        if digit != 0 { sum = plus(f,sum,q); }
     }
     if modular::zero(sum.z, 8) { return 4; }
     var x = modular::leave(f, modular::mul(f, sum.x, inverse(f, square(f, sum.z))));
@@ -182,21 +202,26 @@ inline fn select_point(a: Point,b: Point,mask: u64) -> Point {
     return Point { select_num(a.x,b.x,mask), select_num(a.y,b.y,mask), select_num(a.z,b.z,mask) };
 }
 
+inline fn generator_digit(f: const modular::Field&, row: i64, digit: u64) -> Point {
+    var q = Point { z: f.one };
+    for column in 15 {
+        let offset = window_offset(row,column);
+        let different = digit ^ ((column + 1) as u64);
+        let mask = (((different + 15) >> 4) ^ 1) * modular::MASK;
+        for j in 8 {
+            q.x.w[j] |= (p256_table::LIMBS[offset+j] as u64) & mask;
+            q.y.w[j] |= (p256_table::LIMBS[offset+8+j] as u64) & mask;
+        }
+    }
+    return q;
+}
+
 fn times_base(f: const modular::Field&, scalar: modular::Num) -> Point {
     var p = Point { .. };
     var populated: u64 = 0;
     for row in 64 {
         let digit = (scalar.w[row >> 3] >> ((row & 7) << 2)) & 15;
-        var q = Point { z: f.one };
-        for column in 15 {
-            let offset = window_offset(row,column);
-            let different = digit ^ ((column + 1) as u64);
-            let mask = (((different + 15) >> 4) ^ 1) * modular::MASK;
-            for j in 8 {
-                q.x.w[j] |= (p256_table::LIMBS[offset+j] as u64) & mask;
-                q.y.w[j] |= (p256_table::LIMBS[offset+8+j] as u64) & mask;
-            }
-        }
+        let q = generator_digit(f,row,digit);
         // For a canonical scalar below the group order, any nonzero
         // lower prefix and next nonzero term are distinct and their sum
         // is below the order. Select the identity cases without branching.
