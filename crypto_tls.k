@@ -5,6 +5,7 @@ import net;
 import .internal.crypto_x509;
 import .internal.crypto_ecdsa;
 import os;
+import time;
 
 // SHA-512 constants use the fractional roots of consecutive primes.
 let K512: u64[80] = [
@@ -1568,7 +1569,7 @@ fn x509_has_bytes(hay: const u8[:], needle: const u8[:]) -> bool {
 }
 
 fn x509_extract_issuer_subject(der: const u8[:], issuer_out: u8[>..]&, subject_out: u8[>..]&,
-                               exts_out: u8[>..]&, not_before: u8[>..]&, not_after: u8[>..]&) -> bool {
+                               exts_out: u8[>..]&, not_before: u8[>..]&, not_after: u8[>..]&, check_at: i64 = 0) -> bool {
     issuer_out.clear(); subject_out.clear(); exts_out.clear(); not_before.clear(); not_after.clear();
     var doc = Span { 0, 0, der.len };
     var outer = Span { .. };
@@ -1587,6 +1588,8 @@ fn x509_extract_issuer_subject(der: const u8[:], issuer_out: u8[>..]&, subject_o
     if !tlv(der, tbs, 2, ser) || !tlv(der, tbs, 48, part) || !tlv(der, tbs, 48, issuer) || !tlv(der, tbs, 48, validity) || !tlv(der, tbs, 48, subject) || !tlv(der, tbs, 48, spki) {
         return false;
     }
+    // Metadata-only callers may still inspect an expired certificate for rotation.
+    if check_at != 0 && !crypto_x509::valid_interval(der[validity.first..validity.end], check_at) { return false; }
     issuer_out.append(der[issuer.first..issuer.end]);
     subject_out.append(der[subject.first..subject.end]);
     var t_nb = Span { .. };
@@ -1684,8 +1687,13 @@ fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
 
     var ca_iss: u8[>..] = []; var ca_sub: u8[>..] = []; var ca_exts: u8[>..] = []; var ca_nb: u8[>..] = []; var ca_na: u8[>..] = [];
     var lf_iss: u8[>..] = []; var lf_sub: u8[>..] = []; var lf_exts: u8[>..] = []; var lf_nb: u8[>..] = []; var lf_na: u8[>..] = [];
-    if !x509_extract_issuer_subject(ca_der, ca_iss, ca_sub, ca_exts, ca_nb, ca_na) { return false; }
-    if !x509_extract_issuer_subject(leaf_der, lf_iss, lf_sub, lf_exts, lf_nb, lf_na) { return false; }
+    let dt = time::utc_datetime();
+    let now = (dt.year as i64) * 10000000000 + (dt.month as i64) * 100000000 +
+              (dt.day as i64) * 1000000 + (dt.hour as i64) * 10000 +
+              (dt.minute as i64) * 100 + dt.second;
+    if !crypto_x509::valid_date(now) { return false; }
+    if !x509_extract_issuer_subject(ca_der, ca_iss, ca_sub, ca_exts, ca_nb, ca_na, now) { return false; }
+    if !x509_extract_issuer_subject(leaf_der, lf_iss, lf_sub, lf_exts, lf_nb, lf_na, now) { return false; }
 
     // 1. Issuer DN must match CA Subject DN
     if lf_iss.len == 0 || lf_iss[..] != ca_sub[..] { return false; }

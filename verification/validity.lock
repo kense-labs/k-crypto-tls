@@ -1,0 +1,3 @@
+K_VERIFY_LOCK_V1
+FN	crypto_x509::in_validity_window	none	c81e648d7acf806d05f718bf67511d099856d3aa60b89dd4d68c758f7c86a143	flags=none|ens:exact=(crypto_x509::result == ((crypto_x509::before <= crypto_x509::now) && (crypto_x509::now <= crypto_x509::after)))|ens:ordered=(!crypto_x509::result || (crypto_x509::before <= crypto_x509::after))
+BUNDLE_SHA256	27c4cbd1109e81870cb2ad5e3d95029450fa2acb1ca6dc0ce6d8dfa56735e2ce

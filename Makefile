@@ -4,7 +4,7 @@ LOCKED = --offline --locked
 
 .PHONY: test interop
 
-test:
+test: test-validity
 	$(K) audit
 	$(K) check $(LOCKED)
 	$(K) test $(LOCKED) --require-tests tests/e2e.k
@@ -25,3 +25,12 @@ verify-p256:
 	$(K) build $(LOCKED) -O2 -o build/bench tests/p256_bench.k
 	build/bench build/signatures.der
 	$(PYTHON) -B tests/check_p256.py
+
+.PHONY: test-validity verify-validity
+test-validity:
+	mkdir -p build
+	$(K) build $(LOCKED) -o build/validity verification/validity.k
+	build/validity
+
+verify-validity:
+	$(K) verify verification/validity.k --solver builtin --stats --only crypto_x509::in_validity_window --check-freeze verification/validity.lock --no-cache

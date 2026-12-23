@@ -402,6 +402,22 @@ fn cert_time(s: const u8[:], v: Span&) -> i64 {
     for c in s[text.first..text.end - 1] { if c < 48 || c > 57 { return -1; } n = n * 10 + c - 48; }
     return if n >= 20500101000000 { n } else { -1 };
 }
+// Compare canonical UTC calendar timestamps, including both endpoints.
+fn in_validity_window(before: i64, after: i64, now: i64) -> bool
+    ensures exact: result == (before <= now && now <= after)
+    ensures ordered: !result || before <= after
+{
+    return now >= before && now <= after;
+}
+
+fn valid_interval(encoded: const u8[:], now: i64) -> bool {
+    var fields = Span { 0, 0, encoded.len };
+    let before = cert_time(encoded, fields);
+    let after = cert_time(encoded, fields);
+    return fields.pos == fields.end && valid_date(now) && valid_date(before) &&
+           valid_date(after) && in_validity_window(before, after, now);
+}
+
 fn dns_name(host: const u8[:]) -> bool {
     if host.len == 0 || host.len > 253 { return false; }
     var count = 0;
