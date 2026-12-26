@@ -1492,6 +1492,8 @@ fn x509_parse_p256(der: const u8[:], tbs_start: i64&, tbs_end: i64&,
     var spki = Span { .. };
     if !tlv(der, tbs, 2, ser) { return false; }
     if !tlv(der, tbs, 48, part) { return false; } // sig alg
+    // RFC 5280 §4.1.1.2: tbsCertificate.signature MUST equal outer Certificate.signatureAlgorithm.
+    if der[part.first..part.end] != der[sigalg.first..sigalg.end] { return false; }
     if !tlv(der, tbs, 48, issuer) { return false; }
     if !tlv(der, tbs, 48, validity) { return false; }
     if !tlv(der, tbs, 48, subject) { return false; }
@@ -1626,54 +1628,139 @@ fn x509_extract_issuer_subject(der: const u8[:], issuer_out: u8[>..]&, subject_o
     return true;
 }
 
+fn x509_ascii_lower(c: u8) -> u8 {
+    return if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+}
+
+fn x509_ci_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if x509_ascii_lower(a[i]) != x509_ascii_lower(b[i]) { return false; }
+    }
+    return true;
+}
+
+// RFC 6125 DNS matching: exact case-insensitive match or single-label leftmost wildcard (*.example.com).
+fn x509_dns_match(pat: const u8[:], host: const u8[:]) -> bool {
+    if pat.len == 0 || host.len == 0 { return false; }
+    if x509_ci_eq(pat, host) { return true; }
+    if pat.len >= 4 && pat[0] == '*' && pat[1] == '.' {
+        let suffix = pat[1..]; // ".example.com"
+        // Require at least two labels in wildcard suffix (never allow "*.com").
+        var dots: i64 = 0;
+        for i in suffix.len { if suffix[i] == '.' { dots += 1; } }
+        if dots < 2 || host.len <= suffix.len { return false; }
+        let label_len = host.len - suffix.len;
+        if label_len <= 0 { return false; }
+        for i in label_len { if host[i] == '.' { return false; } }
+        return x509_ci_eq(host[label_len..], suffix);
+    }
+    return false;
+}
+
+// Strict ASN.1 Extension TLV lookup inside [3] EXPLICIT Extensions (SEQUENCE OF Extension).
+fn x509_find_ext(exts: const u8[:], oid_target: const u8[:], val_out: Span&) -> bool {
+    val_out = Span { .. };
+    var doc = Span { 0, 0, exts.len };
+    var seq = Span { .. };
+    if !tlv(exts, doc, 48, seq) { return false; }
+    while seq.pos < seq.end {
+        var ext = Span { .. };
+        if !tlv(exts, seq, 48, ext) { return false; }
+        var oid = Span { .. };
+        if !tlv(exts, ext, 6, oid) { return false; }
+        if ext.pos < ext.end && exts[ext.pos] == 1 {
+            var crit = Span { .. };
+            if !tlv(exts, ext, 1, crit) { return false; }
+        }
+        var oct = Span { .. };
+        if !tlv(exts, ext, 4, oct) || ext.pos != ext.end { return false; }
+        if exts[oid.first..oid.end] == oid_target {
+            val_out = oct;
+            return true;
+        }
+    }
+    return false;
+}
+
+fn x509_has_eku(exts: const u8[:], eku_oid: const u8[:]) -> bool {
+    let oid_eku: u8[3] = [0x55, 0x1d, 0x25];
+    let oid_any: u8[4] = [0x55, 0x1d, 0x25, 0x00];
+    var oct = Span { .. };
+    if !x509_find_ext(exts, oid_eku[..], oct) { return false; }
+    var seq = Span { .. };
+    if !tlv(exts, oct, 48, seq) || oct.pos != oct.end { return false; }
+    while seq.pos < seq.end {
+        var kp = Span { .. };
+        if !tlv(exts, seq, 6, kp) { return false; }
+        if exts[kp.first..kp.end] == eku_oid || exts[kp.first..kp.end] == oid_any[..] {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Enforce RFC 5280 KeyUsage bits when the KeyUsage extension (2.5.29.15) is present.
+fn x509_key_usage_allows(exts: const u8[:], required_mask: u8) -> bool {
+    let oid_ku: u8[3] = [0x55, 0x1d, 0x0f];
+    var oct = Span { .. };
+    if !x509_find_ext(exts, oid_ku[..], oct) { return true; }
+    var bs = Span { .. };
+    if !tlv(exts, oct, 3, bs) || oct.pos != oct.end { return false; }
+    if bs.end - bs.first < 2 || exts[bs.first] > 7 { return false; }
+    return (exts[bs.first + 1] & required_mask) != 0;
+}
+
 fn x509_host_matches(exts: const u8[:], cn: const u8[:], host: const u8[:]) -> bool {
     if host.len == 0 { return true; }
-    // Check IPv4 SAN (tag 0x87 len 4)
+    // Parse IPv4 literal if applicable
     var ip4: u8[4] = [0; 4];
-    var oct: i64   = 0; var val: i64 = 0; var dig: i64 = 0; var is_ip = true;
+    var oct_n: i64 = 0; var val: i64 = 0; var dig: i64 = 0; var is_ip = true;
     for i in host.len {
         let c = host[i];
         if c == '.' {
-            if dig == 0 || val > 255 || oct >= 3 { is_ip = false; break; }
-            ip4[oct] = val as! u8; oct += 1; val = 0; dig = 0;
+            if dig == 0 || val > 255 || oct_n >= 3 { is_ip = false; break; }
+            ip4[oct_n] = val as! u8; oct_n += 1; val = 0; dig = 0;
         } else if c >= '0' && c <= '9' {
             val = val * 10 + (c - '0'); dig += 1;
         } else { is_ip = false; break; }
     }
-    if is_ip && oct == 3 && dig > 0 && val <= 255 {
-        ip4[3] = val as! u8;
-        let ip_pat: u8[6] = [0x87, 0x04, ip4[0], ip4[1], ip4[2], ip4[3]];
-        if x509_has_bytes(exts, ip_pat[..]) { return true; }
+    let is_ip4 = is_ip && oct_n == 3 && dig > 0 && val <= 255;
+    if is_ip4 { ip4[3] = val as! u8; }
+
+    // Strict ASN.1 SAN (OID 2.5.29.17) TLV traversal.
+    let oid_san: u8[3] = [0x55, 0x1d, 0x11];
+    var san_oct = Span { .. };
+    if x509_find_ext(exts, oid_san[..], san_oct) {
+        var gns = Span { .. };
+        if !tlv(exts, san_oct, 48, gns) || san_oct.pos != san_oct.end { return false; }
+        while gns.pos < gns.end {
+            let tg = exts[gns.pos];
+            var gn = Span { .. };
+            if !tlv(exts, gns, tg, gn) { return false; }
+            if tg == 0x87 && is_ip4 && gn.end - gn.first == 4 && exts[gn.first..gn.end] == ip4[..] {
+                return true;
+            }
+            if tg == 0x82 && !is_ip4 && x509_dns_match(exts[gn.first..gn.end], host) {
+                return true;
+            }
+        }
+        // RFC 6125 / RFC 9525: when SAN is present, NEVER fall back to Subject CN.
+        return false;
     }
-    // Check DNS SAN (tag 0x82 + len + host)
-    if host.len < 128 {
-        var dns_pat: u8[>..] = [];
-        dns_pat.push(0x82);
-        dns_pat.push(host.len as! u8);
-        dns_pat.append(host);
-        if x509_has_bytes(exts, dns_pat[..]) { return true; }
-    }
-    return cn == host;
+    return if is_ip4 { cn == host } else { x509_dns_match(cn, host) };
 }
 
 fn x509_is_ca_true(exts: const u8[:]) -> bool {
-    // Match OID 2.5.29.19 (BasicConstraints) whose OCTET STRING contains SEQUENCE { BOOLEAN TRUE, ... }
-    // Handles both CA:TRUE without pathlen (30 03 01 01 ff) and CA:TRUE with pathLenConstraint (30 06 01 01 ff 02 01 N).
-    let bc_oid: u8[5] = [0x06, 0x03, 0x55, 0x1d, 0x13];
-    if exts.len < 12 { return false; }
-    for i in exts.len - 11 {
-        var matched = true;
-        for j in 5 { if exts[i + j] != bc_oid[j] { matched = false; break; } }
-        if !matched { continue; }
-        var p = i + 5;
-        // Optional critical BOOLEAN (01 01 ff)
-        if p + 3 <= exts.len && exts[p] == 0x01 && exts[p + 1] == 0x01 { p += 3; }
-        // OCTET STRING (04 <len>) wrapping SEQUENCE (30 <slen> 01 01 ff ...)
-        if p + 7 <= exts.len && exts[p] == 0x04 && exts[p + 2] == 0x30 {
-            let slen = exts[p + 3] as i64;
-            if slen >= 3 && p + 4 + slen <= exts.len && exts[p + 4] == 0x01 && exts[p + 5] == 0x01 && exts[p + 6] == 0xff {
-                return true;
-            }
+    let oid_bc: u8[3] = [0x55, 0x1d, 0x13];
+    var oct = Span { .. };
+    if !x509_find_ext(exts, oid_bc[..], oct) { return false; }
+    var bc = Span { .. };
+    if !tlv(exts, oct, 48, bc) || oct.pos != oct.end { return false; }
+    if bc.pos < bc.end && exts[bc.pos] == 1 {
+        var flag = Span { .. };
+        if tlv(exts, bc, 1, flag) && flag.end - flag.first == 1 && exts[flag.first] != 0 {
+            return true;
         }
     }
     return false;
@@ -1732,20 +1819,42 @@ fn x509_verify_signed_by_ca_exp(leaf_der: const u8[:], ca_der: const u8[:],
 
     // 1. Issuer DN must match CA Subject DN
     if lf_iss.len == 0 || lf_iss[..] != ca_sub[..] { return false; }
-    // 2. BasicConstraints: CA must be CA:TRUE (with or without pathLenConstraint), leaf must NOT be CA:TRUE
-    if !x509_is_ca_true(ca_exts[..]) { return false; }
-    if x509_is_ca_true(lf_exts[..]) { return false; }
-    // 3. EKU enforcement (clientAuth vs serverAuth)
+    // 2. BasicConstraints & KeyUsage: CA must be CA:TRUE (+ keyCertSign if KU present), leaf must NOT be CA:TRUE (+ digitalSignature if KU present)
+    if !x509_is_ca_true(ca_exts[..]) || !x509_key_usage_allows(ca_exts[..], 0x04) { return false; }
+    if x509_is_ca_true(lf_exts[..]) || !x509_key_usage_allows(lf_exts[..], 0x80) { return false; }
+    // 3. Strict ASN.1 EKU enforcement (clientAuth vs serverAuth inside OID 2.5.29.37)
     let eku_srv: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
     let eku_cli: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
     if want_client_auth {
-        if !x509_has_bytes(lf_exts[..], eku_cli[..]) { return false; }
+        if !x509_has_eku(lf_exts[..], eku_cli[..]) { return false; }
     } else {
-        if !x509_has_bytes(lf_exts[..], eku_srv[..]) { return false; }
+        if !x509_has_eku(lf_exts[..], eku_srv[..]) { return false; }
         if expected_host.len > 0 && !x509_host_matches(lf_exts[..], cn_out[..], expected_host) { return false; }
     }
     // 4. Cryptographic ECDSA P-256 signature verification
     return ecdsa_verify_p256(ca_pub[..], leaf_der[lf_t0..lf_t1], lf_sig[..]);
+}
+
+// Verify an intermediate CA certificate signed by a trusted parent CA (BasicConstraints CA:TRUE, keyCertSign, validity, DN, ECDSA).
+fn x509_verify_intermediate_ca(inter_der: const u8[:], parent_der: const u8[:]) -> bool {
+    var pa_t0: i64 = 0; var pa_t1: i64 = 0;
+    var pa_sig: u8[>..] = []; var pa_pub: u8[>..] = []; var pa_ser: u8[>..] = [];
+    var pa_cn: u8[>..] = []; var pa_org: u8[>..] = [];
+    if !x509_parse_p256(parent_der, pa_t0, pa_t1, pa_sig, pa_pub, pa_ser, pa_cn, pa_org) { return false; }
+    var in_t0: i64 = 0; var in_t1: i64 = 0;
+    var in_sig: u8[>..] = []; var in_pub: u8[>..] = []; var in_ser: u8[>..] = [];
+    var in_cn: u8[>..] = []; var in_org: u8[>..] = [];
+    if !x509_parse_p256(inter_der, in_t0, in_t1, in_sig, in_pub, in_ser, in_cn, in_org) { return false; }
+    var pa_iss: u8[>..] = []; var pa_sub: u8[>..] = []; var pa_exts: u8[>..] = []; var pa_nb: u8[>..] = []; var pa_na: u8[>..] = [];
+    var in_iss: u8[>..] = []; var in_sub: u8[>..] = []; var in_exts: u8[>..] = []; var in_nb: u8[>..] = []; var in_na: u8[>..] = [];
+    let now = utc_now_ymdhms();
+    if now < 0 { return false; }
+    if !x509_extract_issuer_subject(parent_der, pa_iss, pa_sub, pa_exts, pa_nb, pa_na, now) { return false; }
+    if !x509_extract_issuer_subject(inter_der, in_iss, in_sub, in_exts, in_nb, in_na, now) { return false; }
+    if in_iss.len == 0 || in_iss[..] != pa_sub[..] { return false; }
+    if !x509_is_ca_true(pa_exts[..]) || !x509_key_usage_allows(pa_exts[..], 0x04) { return false; }
+    if !x509_is_ca_true(in_exts[..]) || !x509_key_usage_allows(in_exts[..], 0x04) { return false; }
+    return ecdsa_verify_p256(pa_pub[..], inter_der[in_t0..in_t1], in_sig[..]);
 }
 
 fn x509_verify_signed_by_ca(leaf_der: const u8[:], ca_der: const u8[:],
@@ -1828,12 +1937,16 @@ async fn shutdown_async(fd: i64, channel: Channel&, timeout_ms: i32) {
     reset(channel);
 }
 
-// Parse RFC 8446 ClientHello: extracts session_id, X25519 peer share, ALPN "http/1.1", and optional PSK extension.
-fn parse_client_hello_psk(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:], want_http11: bool&,
+// Parse RFC 8446 ClientHello: extracts session_id, X25519 peer share, SNI (0x0000), ALPN ("http/1.1" / "h2"), and optional PSK extension.
+fn parse_client_hello_ext(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:],
+                          want_http11: bool&, want_h2: bool&, sni_out: u8[>..]&,
                           has_psk_dhe: bool&, psk_ext_off: i64&, psk_ext_len: i64&) -> bool {
     has_psk_dhe = false;
     psk_ext_off = 0;
     psk_ext_len = 0;
+    want_http11 = false;
+    want_h2 = false;
+    sni_out.clear();
     if ch.len < 42 || ch[0] != 1 || peer_x25519.len != 32 { return false; }
     let hs_len = big(ch, 1, 3);
     if 4 + hs_len != ch.len { return false; }
@@ -1873,7 +1986,22 @@ fn parse_client_hello_psk(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:]
         let elen = big(ch, off + 2, 2);
         off += 4;
         if off + elen > ext_end { return false; }
-        if etype == 0x002b && elen >= 3 {
+        if etype == 0x0000 && elen >= 5 {
+            // RFC 6066 server_name (SNI) extension: list_len(2) + { name_type(1=0), name_len(2), host }
+            let snl = big(ch, off, 2);
+            var so = off + 2;
+            let send_e = off + 2 + snl;
+            while so + 3 <= send_e && so + 3 <= off + elen {
+                let ntype = ch[so];
+                let nlen = big(ch, so + 1, 2);
+                so += 3;
+                if so + nlen > off + elen { break; }
+                if ntype == 0 && nlen > 0 && nlen <= 255 && sni_out.len == 0 {
+                    for ni in nlen { sni_out.push(x509_ascii_lower(ch[so + ni])); }
+                }
+                so += nlen;
+            }
+        } else if etype == 0x002b && elen >= 3 {
             let vlen = ch[off] as i64;
             var vi: i64 = 0;
             while vi + 2 <= vlen && off + 1 + vi + 2 <= off + elen {
@@ -1904,6 +2032,7 @@ fn parse_client_hello_psk(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:]
                 ao += 1;
                 if ao + plen > off + elen { break; }
                 if ch[ao..ao + plen] == "http/1.1" { want_http11 = true; }
+                else if ch[ao..ao + plen] == "h2" { want_h2 = true; }
                 ao += plen;
             }
         } else if etype == 0x002d && elen >= 2 {
@@ -1922,6 +2051,13 @@ fn parse_client_hello_psk(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:]
         off += elen;
     }
     return has_tls13 && has_x25519;
+}
+
+fn parse_client_hello_psk(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:], want_http11: bool&,
+                          has_psk_dhe: bool&, psk_ext_off: i64&, psk_ext_len: i64&) -> bool {
+    var want_h2 = false;
+    var sni_ign: u8[>..] = [];
+    return parse_client_hello_ext(ch, sid_out, peer_x25519, want_http11, want_h2, sni_ign, has_psk_dhe, psk_ext_off, psk_ext_len);
 }
 
 fn parse_client_hello(ch: const u8[:], sid_out: u8[>..]&, peer_x25519: u8[:], want_http11: bool&) -> bool {
@@ -2163,13 +2299,13 @@ fn x509_verify_signed_by_cached_ca_exp(leaf_der: const u8[:], id: const TlsServe
     if lf_exp < 0 { return false; }
     not_after_out = if lf_exp < id.ca_na { lf_exp } else { id.ca_na };
     if lf_iss.len != id.ca_sub_len || lf_iss[..] != id.ca_sub[0..id.ca_sub_len] { return false; }
-    if x509_is_ca_true(lf_exts[..]) { return false; }
+    if x509_is_ca_true(lf_exts[..]) || !x509_key_usage_allows(lf_exts[..], 0x80) { return false; }
     let eku_srv: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
     let eku_cli: u8[8] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
     if want_client_auth {
-        if !x509_has_bytes(lf_exts[..], eku_cli[..]) { return false; }
+        if !x509_has_eku(lf_exts[..], eku_cli[..]) { return false; }
     } else {
-        if !x509_has_bytes(lf_exts[..], eku_srv[..]) { return false; }
+        if !x509_has_eku(lf_exts[..], eku_srv[..]) { return false; }
         if expected_host.len > 0 && !x509_host_matches(lf_exts[..], cn_out[..], expected_host) { return false; }
     }
     if !ca_comb_matches(id.ca_pk) {
@@ -2186,7 +2322,37 @@ fn x509_verify_signed_by_cached_ca_exp(leaf_der: const u8[:], id: const TlsServe
     return crypto_ecdsa::verify_ecdsa(id.ca_pk, "ECDSA-P256-SHA256-DER", leaf_der[lf_t0..lf_t1], lf_sig[..]) == 0;
 }
 
-// Pure-K RFC 8446 TLS 1.3 Server Handshake (TLS_CHACHA20_POLY1305_SHA256 + X25519 + ECDSA P-256 + optional mTLS + optional stateless PSK resumption).
+// Read and pre-parse TLS 1.3 ClientHello (extracting SNI hostname and ALPN h2 preference)
+// so callers can select a matching Ingress TLS certificate before completing the handshake.
+async fn tls13_read_client_hello_async(fd: i64, timeout_ms: i32, ch_msg_out: u8[>..]&,
+                                       sni_out: u8[>..]&, want_h2_out: bool&) -> bool {
+    ch_msg_out.clear();
+    sni_out.clear();
+    want_h2_out = false;
+    var rec: u8[>..] = [];
+    if !(await receive_record_async(fd, rec, timeout_ms)) || rec[0] != 22 { return false; }
+    ch_msg_out.append(rec[5..]);
+    if ch_msg_out.len < 4 || ch_msg_out[0] != 1 { return false; }
+    let ch_total = 4 + big(ch_msg_out[..], 1, 3);
+    if ch_total > 16384 { return false; }
+    var ch_recs: i32 = 0;
+    while ch_msg_out.len < ch_total {
+        if ch_recs >= 16 { return false; }
+        ch_recs += 1;
+        if !(await receive_record_async(fd, rec, timeout_ms)) || rec[0] != 22 { return false; }
+        ch_msg_out.append(rec[5..]);
+    }
+    if ch_msg_out.len != ch_total { return false; }
+    var sid_ign: u8[>..] = [];
+    var pub_ign: u8[32] = [0; 32];
+    var h11_ign = false;
+    var psk_dhe = false;
+    var psk_o: i64 = 0;
+    var psk_l: i64 = 0;
+    return parse_client_hello_ext(ch_msg_out[..], sid_ign, pub_ign[..], h11_ign, want_h2_out, sni_out, psk_dhe, psk_o, psk_l);
+}
+
+// Pure-K RFC 8446 TLS 1.3 Server Handshake (TLS_CHACHA20_POLY1305_SHA256 + X25519 + ECDSA P-256 + optional mTLS + optional stateless PSK resumption + SNI/h2 ALPN).
 async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_sec1_key: const u8[:],
                                       ca_cert_der:     const u8[:], ch: Channel&,
                                       client_cn:       u8[>..]&, client_org: u8[>..]&, timeout_ms: i32,
@@ -2194,36 +2360,60 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
                                       prev_ca_der: const u8[:] = "",
                                       ticket_key: const u8[:] = "",
                                       prevalidated_id: TlsServerIdentity = TlsServerIdentity { .. }) -> bool {
+    var ch_msg: u8[>..] = [];
+    var sni_ign: u8[>..] = [];
+    var h2_ign = false;
+    if !(await tls13_read_client_hello_async(fd, timeout_ms, ch_msg, sni_ign, h2_ign)) { return false; }
+    var srv_c: u8[>..] = []; srv_c.append(srv_cert_der);
+    var srv_k: u8[>..] = []; srv_k.append(srv_sec1_key);
+    var ca_c: u8[>..] = []; ca_c.append(ca_cert_der);
+    var ex_c: u8[>..] = []; ex_c.append(extra_chain_der);
+    var pr_c: u8[>..] = []; pr_c.append(prev_ca_der);
+    var tk_c: u8[>..] = []; tk_c.append(ticket_key);
+    var ch_tmp = Channel { .. };
+    var cn_tmp: u8[>..] = [];
+    var org_tmp: u8[>..] = [];
+    var neg_h2 = false;
+    let ok = await tls13_server_handshake_from_ch_async(fd, ch_msg[..], srv_c[..], srv_k[..], ca_c[..], ch_tmp,
+                                                        cn_tmp, org_tmp, timeout_ms, neg_h2,
+                                                        ex_c[..], pr_c[..], tk_c[..], prevalidated_id, false);
+    ch = ch_tmp;
+    client_cn.clear();
+    client_cn.append(cn_tmp[..]);
+    client_org.clear();
+    client_org.append(org_tmp[..]);
+    return ok;
+}
+
+async fn tls13_server_handshake_from_ch_async(fd: i64, ch_msg: const u8[:],
+                                              srv_cert_der: const u8[:], srv_sec1_key: const u8[:],
+                                              ca_cert_der: const u8[:], ch: Channel&,
+                                              client_cn: u8[>..]&, client_org: u8[>..]&, timeout_ms: i32,
+                                              negotiated_h2_out: bool&,
+                                              extra_chain_der: const u8[:] = "",
+                                              prev_ca_der: const u8[:] = "",
+                                              ticket_key: const u8[:] = "",
+                                              prevalidated_id: TlsServerIdentity = TlsServerIdentity { .. },
+                                              allow_h2: bool = false) -> bool {
     reset(ch);
+    negotiated_h2_out = false;
     if srv_cert_der.len < 64 { return false; }
     var id = prevalidated_id;
     if !id.active {
         if !tls_server_identity_init(srv_cert_der, srv_sec1_key, ca_cert_der, id) { return false; }
     }
-
     var rec: u8[>..] = [];
-    if !(await receive_record_async(fd, rec, timeout_ms)) || rec[0] != 22 { return false; }
-    var ch_msg: u8[>..] = [];
-    ch_msg.append(rec[5..]);
-    if ch_msg.len < 4 || ch_msg[0] != 1 { return false; }
-    let ch_total = 4 + big(ch_msg, 1, 3);
-    if ch_total > 16384 { return false; }
-    var ch_recs: i32 = 0;
-    while ch_msg.len < ch_total {
-        if ch_recs >= 16 { return false; }
-        ch_recs += 1;
-        if !(await receive_record_async(fd, rec, timeout_ms)) || rec[0] != 22 { return false; }
-        ch_msg.append(rec[5..]);
-    }
-    if ch_msg.len != ch_total { return false; }
-
     var sid:      u8[>..] = [];
     var peer_pub: u8[32]  = [0; 32];
     var want_http11 = false;
+    var want_h2 = false;
+    var sni_ign: u8[>..] = [];
     var has_psk_dhe = false;
     var psk_ext_off: i64 = 0;
     var psk_ext_len: i64 = 0;
-    if !parse_client_hello_psk(ch_msg[..], sid, peer_pub[..], want_http11, has_psk_dhe, psk_ext_off, psk_ext_len) { return false; }
+    if !parse_client_hello_ext(ch_msg, sid, peer_pub[..], want_http11, want_h2, sni_ign, has_psk_dhe, psk_ext_off, psk_ext_len) { return false; }
+    let neg_h2 = allow_h2 && want_h2;
+    negotiated_h2_out = neg_h2;
 
     let want_mtls = id.want_mtls;
     let use_tickets = ticket_key.len == 32;
@@ -2308,8 +2498,11 @@ async fn tls13_server_handshake_async(fd: i64, srv_cert_der: const u8[:], srv_se
 
     // Build Encrypted Server Flight
     var sflight: u8[>..] = [];
-    // 1. EncryptedExtensions
-    if want_http11 {
+    // 1. EncryptedExtensions (ALPN "h2" when negotiated, else "http/1.1" if offered)
+    if neg_h2 {
+        let ee_h2: u8[15] = [8, 0, 0, 11, 0, 9, 0, 16, 0, 5, 0, 3, 2, 'h', '2'];
+        sflight.append(ee_h2[..]);
+    } else if want_http11 {
         let ee_alpn: u8[21] = [8, 0, 0, 17, 0, 15, 0, 16, 0, 11, 0, 9, 8, 'h', 't', 't', 'p', '/', '1', '.', '1'];
         sflight.append(ee_alpn[..]);
     } else {
@@ -2610,16 +2803,48 @@ fn tls13_client_handshake_inner(fd: i64, host: const u8[:], ca_cert_der: const u
             } else if !got_cert {
                 if mtype != 11 || mlen < 7 { return false; }
                 let ctx_l = msg[4] as i64;
-                let elen_off = 5 + ctx_l + 3;
-                if elen_off + 3 > msg.len { return false; }
-                let clen = big(msg, elen_off, 3);
-                if elen_off + 3 + clen > msg.len { return false; }
-                let srv_der = msg[elen_off + 3..elen_off + 3 + clen];
+                if 5 + ctx_l + 3 > msg.len { return false; }
+                let clist_l = big(msg, 5 + ctx_l, 3);
+                let clist_end = 5 + ctx_l + 3 + clist_l;
+                if clist_end > msg.len || clist_l < 5 { return false; }
+                var cpos_c = 5 + ctx_l + 3;
+                var cert_offs: i64[4] = [0; 4];
+                var cert_lens: i64[4] = [0; 4];
+                var cert_cnt: i64 = 0;
+                while cpos_c + 3 <= clist_end && cert_cnt < 4 {
+                    let cl = big(msg, cpos_c, 3);
+                    cpos_c += 3;
+                    if cpos_c + cl + 2 > clist_end { return false; }
+                    cert_offs[cert_cnt] = cpos_c;
+                    cert_lens[cert_cnt] = cl;
+                    cert_cnt += 1;
+                    cpos_c += cl;
+                    let exl = big(msg, cpos_c, 2);
+                    cpos_c += 2 + exl;
+                    if cpos_c > clist_end { return false; }
+                }
+                if cert_cnt == 0 { return false; }
+                let srv_der = msg[cert_offs[0]..cert_offs[0] + cert_lens[0]];
                 var scn: u8[>..] = []; var sorg: u8[>..] = [];
                 if ca_cert_der.len > 0 {
                     var ok_srv = x509_verify_signed_by_ca(srv_der, ca_cert_der, false, host, srv_cert_pub, scn, sorg);
                     if !ok_srv && alt_ca_der.len > 0 {
                         ok_srv = x509_verify_signed_by_ca(srv_der, alt_ca_der, false, host, srv_cert_pub, scn, sorg);
+                    }
+                    // Support 1-2 intermediate CAs in TLS Certificate chain -> trusted root CA
+                    if !ok_srv && cert_cnt >= 2 {
+                        let inter1 = msg[cert_offs[1]..cert_offs[1] + cert_lens[1]];
+                        var inter_ok = x509_verify_intermediate_ca(inter1, ca_cert_der) ||
+                                       (alt_ca_der.len > 0 && x509_verify_intermediate_ca(inter1, alt_ca_der));
+                        if !inter_ok && cert_cnt >= 3 {
+                            let inter2 = msg[cert_offs[2]..cert_offs[2] + cert_lens[2]];
+                            let root2_ok = x509_verify_intermediate_ca(inter2, ca_cert_der) ||
+                                           (alt_ca_der.len > 0 && x509_verify_intermediate_ca(inter2, alt_ca_der));
+                            if root2_ok { inter_ok = x509_verify_intermediate_ca(inter1, inter2); }
+                        }
+                        if inter_ok {
+                            ok_srv = x509_verify_signed_by_ca(srv_der, inter1, false, host, srv_cert_pub, scn, sorg);
+                        }
                     }
                     if !ok_srv && !insecure_skip_verify { return false; }
                 } else if !insecure_skip_verify {

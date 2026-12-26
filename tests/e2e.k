@@ -413,4 +413,38 @@ fn extra_tls_checks(example_leaf: const u8[:], example_key: const u8[:]) {
     for _ in 16 { assert(crypto_tls::write_all(c_w, "\x14\x03\x03\x00\x01\x01")); }
     assert(!crypto_tls::receive(c_r, ch_rx, out_d) && !ch_rx.rx.live);
     net::close(c_r); net::close(c_w); net::close(lst);
+
+    // 7. Strict ASN.1 Extension TLV parsing (rejects forged SAN/EKU bytes inside non-SAN/non-EKU extensions,
+    //    forbids CN fallback when SAN is present, enforces RFC 6125 single-label wildcards, checks RFC 5280
+    //    tbs.signature == outer.signatureAlgorithm, and parses ClientHello SNI + ALPN h2).
+    let forged_exts = "\x30\x1e\x30\x1c\x06\x03\x2a\x03\x04\x04\x15\x82\x09localhost\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01";
+    assert(!crypto_tls::x509_has_eku(forged_exts, "\x2b\x06\x01\x05\x05\x07\x03\x01"));
+    assert(!crypto_tls::x509_host_matches(forged_exts, "other.invalid", "localhost"));
+    let real_san_exts = "\x30\x20\x30\x1e\x06\x03\x55\x1d\x11\x04\x17\x30\x15\x82\x0d*.example.com\x87\x04\x0a\x00\x00\x01";
+    assert(crypto_tls::x509_host_matches(real_san_exts, "evil.cn", "api.example.com"));
+    assert(crypto_tls::x509_host_matches(real_san_exts, "evil.cn", "API.EXAMPLE.COM"));
+    assert(!crypto_tls::x509_host_matches(real_san_exts, "evil.cn", "a.b.example.com"));
+    assert(!crypto_tls::x509_host_matches(real_san_exts, "evil.cn", "example.com"));
+    assert(!crypto_tls::x509_host_matches(real_san_exts, "evil.cn", "evil.cn"));
+    assert(crypto_tls::x509_host_matches(real_san_exts, "evil.cn", "10.0.0.1"));
+    assert(!crypto_tls::x509_host_matches(real_san_exts, "evil.cn", "10.0.0.2"));
+    var ch_h2 = str("");
+    assert(crypto_tls::client_hello("ingress.kense.local", ED_SEED, ED_PUB, ch_h2, true));
+    var p_sid: u8[>..] = [];
+    var p_pub: u8[32] = [0; 32];
+    var p_h11 = false;
+    var p_h2 = false;
+    var p_sni: u8[>..] = [];
+    var p_psk = false;
+    var p_psko: i64 = 0;
+    var p_pskl: i64 = 0;
+    assert(crypto_tls::parse_client_hello_ext(ch_h2[..], p_sid, p_pub[..], p_h11, p_h2, p_sni, p_psk, p_psko, p_pskl));
+    assert(p_sni[..] == "ingress.kense.local" && p_h2);
+    var bad_alg = str(SRV_DER);
+    assert(bad_alg[46] == 2);
+    bad_alg[46] = 3;
+    var t0: i64 = 0; var t1: i64 = 0;
+    var bsig: u8[>..] = []; var bpub2: u8[>..] = []; var bser: u8[>..] = []; var bcn: u8[>..] = []; var borg: u8[>..] = [];
+    assert(crypto_tls::x509_parse_p256(SRV_DER, t0, t1, bsig, bpub2, bser, bcn, borg));
+    assert(!crypto_tls::x509_parse_p256(bad_alg[..], t0, t1, bsig, bpub2, bser, bcn, borg));
 }
